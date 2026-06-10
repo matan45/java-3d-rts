@@ -1,11 +1,19 @@
 package com.boot.ui;
 
+import com.boot.combat.TracerList;
 import com.boot.core.Window;
 import com.boot.ecs.EcsWorld;
+import com.boot.ecs.components.BuildingType;
+import com.boot.ecs.components.HealthState;
+import com.boot.ecs.components.RenderTransform;
+import com.boot.ecs.components.Selectable;
 import com.boot.ecs.components.SupplyCash;
+import com.boot.ecs.components.Team;
+import com.boot.ecs.components.TeamOwner;
 import com.boot.ecs.components.Transform;
 import com.boot.ecs.components.UnitKind;
 import com.boot.economy.BuildingEconomy;
+import com.boot.render.Renderer;
 import com.boot.world.RtsCamera;
 import com.boot.world.VisionGrid;
 import imgui.ImDrawList;
@@ -29,6 +37,8 @@ public final class Hud {
     private Minimap minimap;
     private EcsWorld ecs;
     private VisionGrid visionGrid;
+    private Renderer renderer;
+    private TracerList tracers;
 
     private double frameMsEma = 16.0;
 
@@ -79,9 +89,14 @@ public final class Hud {
         this.visionGrid = visionGrid;
     }
 
+    public void attachWorld(Renderer renderer, TracerList tracers) {
+        this.renderer = renderer;
+        this.tracers = tracers;
+    }
+
     public HudState state() { return state; }
 
-    public void frame(float dt, Window window, RtsCamera camera, Vector3f hover) {
+    public void frame(float dt, Window window, RtsCamera camera, Vector3f hover, float alpha) {
         state.tick(dt);
 
         double frameMs = dt * 1000.0;
@@ -95,6 +110,7 @@ public final class Hud {
         float winW = window.width();
         float winH = window.height();
 
+        drawWorldOverlays(window, camera, alpha);
         drawTopBar(winW);
         drawSidebar(winW, winH, camera);
         if (state.hasSelection() || state.hasUnitsSelected()) drawCommandBar(winW, winH);
@@ -116,7 +132,7 @@ public final class Hud {
             ImGui.text("$");
             ImGui.popStyleColor();
             ImGui.sameLine();
-            ImGui.text(String.format("%,d", state.cash));
+            ImGui.text(String.format("%,d", state.cash()));
 
             if (state.cashPerSecond != 0) {
                 ImGui.sameLine();
@@ -220,7 +236,7 @@ public final class Hud {
         for (int i = 0; i < items.length; i++) {
             String name = items[i];
             int cost = costForTab(tab, name);
-            boolean affordable = cost == 0 || state.cash >= cost;
+            boolean affordable = cost == 0 || state.cash() >= cost;
 
             int btnCol = affordable ? 0xFF2A323D : 0xFF1A1F25;
             int btnHoverCol = affordable ? 0xFF3A4555 : 0xFF22272E;
@@ -234,10 +250,11 @@ public final class Hud {
                 switch (tab) {
                     case STRUCTURES -> state.pendingPlacementType = name;
                     case UNITS -> {
-                        state.cash -= cost;
-                        state.pendingUnitProduction = name;
+                        if (state.economy.tryDebit(Team.PLAYER, cost)) {
+                            state.pendingUnitProduction = name;
+                        }
                     }
-                    case UPGRADES -> state.cash -= cost;
+                    case UPGRADES -> state.economy.tryDebit(Team.PLAYER, cost);
                 }
             }
 
@@ -447,6 +464,76 @@ public final class Hud {
             }
         }
         ImGui.end();
+    }
+
+    private static final int COL_TRACER     = 0xFF78E6FF;
+    private static final int COL_HP_BACK    = 0xCC14100C;
+    private static final int COL_HP_GREEN   = 0xFF50DC50;
+    private static final int COL_HP_YELLOW  = 0xFF50C8F0;
+    private static final int COL_HP_RED     = 0xFF3C3CE6;
+
+    private final float[] projA = new float[2];
+    private final float[] projB = new float[2];
+
+    private void drawWorldOverlays(Window window, RtsCamera camera, float alpha) {
+        if (renderer == null || ecs == null) return;
+        ImDrawList dl = ImGui.getBackgroundDrawList();
+
+        if (tracers != null) {
+            for (TracerList.Tracer tr : tracers.tracers()) {
+                boolean aIn = renderer.projectToScreen(tr.x0, tr.y0, tr.z0, camera, window, projA);
+                boolean bIn = renderer.projectToScreen(tr.x1, tr.y1, tr.z1, camera, window, projB);
+                if (!aIn && !bIn) continue;
+                dl.addLine(projA[0], projA[1], projB[0], projB[1], COL_TRACER, 1.5f);
+            }
+        }
+
+        ecs.dominion().findEntitiesWith(Transform.class, UnitKind.class, HealthState.class)
+                .stream().forEach(r -> {
+                    Transform t = r.comp1();
+                    UnitKind k = r.comp2();
+                    HealthState hp = r.comp3();
+                    boolean isPlayer = TeamOwner.isPlayer(r.entity());
+                    if (!isPlayer && visionGrid != null
+                            && visionGrid.stateAtWorld(t.pos.x, t.pos.z) != VisionGrid.VISIBLE) return;
+                    Selectable sel = r.entity().get(Selectable.class);
+                    boolean selected = isPlayer && sel != null && sel.selected;
+                    if (hp.hp >= hp.maxHp && !selected) return;
+
+                    float x = t.pos.x, y = t.pos.y, z = t.pos.z;
+                    RenderTransform rt = r.entity().get(RenderTransform.class);
+                    if (rt != null) {
+                        x = rt.prev.x + (rt.curr.x - rt.prev.x) * alpha;
+                        y = rt.prev.y + (rt.curr.y - rt.prev.y) * alpha;
+                        z = rt.prev.z + (rt.curr.z - rt.prev.z) * alpha;
+                    }
+                    y += k.type().height + 0.7f;
+                    if (!renderer.projectToScreen(x, y, z, camera, window, projA)) return;
+                    drawHealthBar(dl, projA[0], projA[1], 26f, hp.hp / (float) hp.maxHp);
+                });
+
+        ecs.dominion().findEntitiesWith(Transform.class, BuildingType.class, HealthState.class)
+                .stream().forEach(r -> {
+                    Transform t = r.comp1();
+                    HealthState hp = r.comp3();
+                    boolean isPlayer = TeamOwner.isPlayer(r.entity());
+                    if (!isPlayer && visionGrid != null
+                            && visionGrid.stateAtWorld(t.pos.x, t.pos.z) == VisionGrid.UNEXPLORED) return;
+                    boolean selected = state.selectedBuilding == r.entity();
+                    if (hp.hp >= hp.maxHp && !selected) return;
+                    if (!renderer.projectToScreen(t.pos.x, t.pos.y + 11f, t.pos.z, camera, window, projA)) return;
+                    drawHealthBar(dl, projA[0], projA[1], 44f, hp.hp / (float) hp.maxHp);
+                });
+    }
+
+    private static void drawHealthBar(ImDrawList dl, float cx, float cy, float w, float frac) {
+        float f = Math.max(0f, Math.min(1f, frac));
+        float h = 4f;
+        float x0 = cx - w * 0.5f;
+        float y0 = cy - h * 0.5f;
+        dl.addRectFilled(x0 - 1f, y0 - 1f, x0 + w + 1f, y0 + h + 1f, COL_HP_BACK);
+        int col = f > 0.5f ? COL_HP_GREEN : f > 0.25f ? COL_HP_YELLOW : COL_HP_RED;
+        dl.addRectFilled(x0, y0, x0 + w * f, y0 + h, col);
     }
 
     private void drawSelectionDrag() {

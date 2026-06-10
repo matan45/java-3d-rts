@@ -1,5 +1,9 @@
 package com.boot.ecs;
 
+import com.boot.combat.CombatStats;
+import com.boot.combat.ProjectileKind;
+import com.boot.combat.WeaponSpec;
+import com.boot.ecs.components.AttackTarget;
 import com.boot.ecs.components.BuildingTag;
 import com.boot.ecs.components.BuildingType;
 import com.boot.ecs.components.Harvester;
@@ -8,6 +12,7 @@ import com.boot.ecs.components.IncomeSource;
 import com.boot.ecs.components.PathFollower;
 import com.boot.ecs.components.PhysicsBody;
 import com.boot.ecs.components.Renderable;
+import com.boot.ecs.components.RenderTransform;
 import com.boot.ecs.components.Selectable;
 import com.boot.ecs.components.SupplyCash;
 import com.boot.ecs.components.SupplyPileTag;
@@ -15,7 +20,11 @@ import com.boot.ecs.components.Team;
 import com.boot.ecs.components.TeamOwner;
 import com.boot.ecs.components.Transform;
 import com.boot.ecs.components.UnitKind;
+import com.boot.ecs.components.Projectile;
+import com.boot.ecs.components.UnitOrder;
 import com.boot.ecs.components.UnitTag;
+import com.boot.ecs.components.Weapon;
+import com.boot.ecs.components.Wreck;
 import com.boot.economy.BuildingEconomy;
 import com.boot.physics.PhysicsWorld;
 import com.boot.units.UnitType;
@@ -24,7 +33,9 @@ import dev.dominion.ecs.api.Entity;
 import physx.physics.PxRigidDynamic;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 public final class EcsWorld {
 
@@ -36,14 +47,13 @@ public final class EcsWorld {
     private static final float BUILDING_TINT_R = 0.78f;
     private static final float BUILDING_TINT_G = 0.74f;
     private static final float BUILDING_TINT_B = 0.65f;
-    private static final int BUILDING_DEFAULT_HP = 100;
-
-    private static final int UNIT_DEFAULT_HP = 100;
+    private static final int FALLBACK_HP = 100;
 
     private final Dominion dominion = Dominion.create("rts");
-    private final List<Entity> pendingDestroy = new ArrayList<>();
+    private final Set<Entity> pendingDestroy = new LinkedHashSet<>();
 
     private PhysicsWorld physics;
+    private CombatStats stats;
 
     public Dominion dominion() {
         return dominion;
@@ -51,6 +61,10 @@ public final class EcsWorld {
 
     public void attachPhysics(PhysicsWorld physics) {
         this.physics = physics;
+    }
+
+    public void attachStats(CombatStats stats) {
+        this.stats = stats;
     }
 
     public Entity spawnPile(float cx, float cy, float cz, int cash) {
@@ -71,7 +85,7 @@ public final class EcsWorld {
                 new Renderable(Renderable.Kind.BUILDING_MESH,
                         BUILDING_TINT_R, BUILDING_TINT_G, BUILDING_TINT_B, 1f,
                         halfSize, halfSize, halfSize, name),
-                new HealthState(BUILDING_DEFAULT_HP, BUILDING_DEFAULT_HP),
+                new HealthState(buildingHp(), buildingHp()),
                 new IncomeSource(BuildingEconomy.income(name)),
                 new TeamOwner(team),
                 BuildingTag.INSTANCE
@@ -82,34 +96,65 @@ public final class EcsWorld {
         PxRigidDynamic actor = physics != null
                 ? physics.createKinematicSphere(x, y + type.radius, z, type.radius)
                 : null;
-        if (team == Team.PLAYER) {
-            return dominion.createEntity(
-                    new Transform(x, y, z),
-                    new UnitKind(type),
-                    new PathFollower(),
-                    new Harvester(),
-                    new Selectable(),
-                    new HealthState(UNIT_DEFAULT_HP, UNIT_DEFAULT_HP),
-                    new PhysicsBody(actor),
-                    new Renderable(Renderable.Kind.UNIT_CUBE,
-                            type.r, type.g, type.b, 1f,
-                            type.radius, type.height * 0.5f, type.radius, null),
-                    new TeamOwner(team),
-                    UnitTag.INSTANCE
-            );
+        int hp = stats != null ? stats.hp(type) : FALLBACK_HP;
+        List<Object> comps = new ArrayList<>(13);
+        comps.add(new Transform(x, y, z));
+        comps.add(new UnitKind(type));
+        comps.add(new PathFollower());
+        comps.add(new UnitOrder());
+        comps.add(new Selectable());
+        comps.add(new HealthState(hp, hp));
+        comps.add(new PhysicsBody(actor));
+        comps.add(new Renderable(Renderable.Kind.UNIT_CUBE,
+                type.r, type.g, type.b, 1f,
+                type.radius, type.height * 0.5f, type.radius, null));
+        comps.add(new RenderTransform(x, y, z));
+        comps.add(new TeamOwner(team));
+        comps.add(UnitTag.INSTANCE);
+        if (type.isWorker()) comps.add(new Harvester());
+        if (stats != null && stats.weapon(type) != null) {
+            comps.add(new Weapon());
+            comps.add(new AttackTarget());
         }
-        return dominion.createEntity(
-                new Transform(x, y, z),
-                new UnitKind(type),
-                new PathFollower(),
-                new HealthState(UNIT_DEFAULT_HP, UNIT_DEFAULT_HP),
-                new PhysicsBody(actor),
-                new Renderable(Renderable.Kind.UNIT_CUBE,
-                        type.r, type.g, type.b, 1f,
-                        type.radius, type.height * 0.5f, type.radius, null),
-                new TeamOwner(team),
-                UnitTag.INSTANCE
-        );
+        return dominion.createEntity(comps.toArray());
+    }
+
+    /** Spawns a shell/missile. Ballistic velocity is precomputed to land on targetPos. */
+    public Entity spawnProjectile(Team team, WeaponSpec spec,
+                                  float x, float y, float z,
+                                  Entity homingTarget,
+                                  float tx, float ty, float tz, float aimHeight) {
+        Projectile p = new Projectile();
+        p.shooterTeam = team;
+        p.damageType = spec.damageType();
+        p.damage = spec.damage();
+        p.splash = spec.splashRadius();
+        p.kind = spec.kind();
+        p.speed = spec.projectileSpeed();
+        p.target = homingTarget;
+        p.aimHeight = aimHeight;
+        p.targetPos.set(tx, ty, tz);
+        if (spec.kind() == ProjectileKind.BALLISTIC) {
+            float dx = tx - x;
+            float dz = tz - z;
+            float dist = (float) Math.sqrt(dx * dx + dz * dz);
+            float flightSecs = Math.max(0.2f, dist / spec.projectileSpeed());
+            p.vel.set(dx / flightSecs,
+                    (ty - y) / flightSecs + 0.5f * Projectile.GRAVITY * flightSecs,
+                    dz / flightSecs);
+            p.ttl = (int) (flightSecs * Projectile.TICKS_PER_SEC) + Projectile.TICKS_PER_SEC;
+        } else {
+            p.ttl = 5 * Projectile.TICKS_PER_SEC;
+        }
+        return dominion.createEntity(new Transform(x, y, z), p, new RenderTransform(x, y, z));
+    }
+
+    public Entity spawnWreck(float x, float y, float z, float radius, int ttlTicks) {
+        return dominion.createEntity(new Transform(x, y, z), new Wreck(ttlTicks, radius));
+    }
+
+    private int buildingHp() {
+        return stats != null ? stats.buildingHp() : 300;
     }
 
     public void requestDestroy(Entity e) {

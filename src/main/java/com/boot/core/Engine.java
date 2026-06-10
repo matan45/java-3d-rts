@@ -10,18 +10,27 @@ import com.boot.ecs.components.Team;
 import com.boot.ecs.components.TeamOwner;
 import com.boot.ecs.components.Transform;
 import com.boot.ecs.components.UnitKind;
+import com.boot.combat.CombatStats;
+import com.boot.combat.TracerList;
 import com.boot.ecs.systems.CollisionSystem;
+import com.boot.ecs.systems.CombatSystem;
+import com.boot.ecs.systems.DeathSystem;
 import com.boot.ecs.systems.DepositSystem;
 import com.boot.ecs.systems.HarvestSystem;
 import com.boot.ecs.systems.IncomeSystem;
 import com.boot.ecs.systems.NavObstacleSync;
 import com.boot.ecs.systems.PathFollowSystem;
 import com.boot.ecs.systems.PhysxSyncSystem;
+import com.boot.ecs.systems.ProjectileSystem;
+import com.boot.ecs.systems.RenderInterpSystem;
 import com.boot.ecs.systems.SelectionSystem;
+import com.boot.ecs.systems.TargetAcquireSystem;
 import com.boot.ecs.systems.TerrainStickSystem;
 import com.boot.ecs.systems.UnitSpawnSystem;
 import com.boot.ecs.systems.VisionSystem;
+import com.boot.ecs.systems.WreckSystem;
 import com.boot.economy.BuildingEconomy;
+import com.boot.economy.TeamEconomy;
 import com.boot.physics.BuildingCollider;
 import com.boot.physics.PhysicsWorld;
 import com.boot.physics.TerrainCollider;
@@ -56,6 +65,11 @@ public final class Engine {
     private static final int DEFAULT_HP = 100;
     private static final float PILE_PICK_HALF = 2f;
 
+    public static final int TICK_RATE = 30;
+    public static final float TICK_DT = 1f / TICK_RATE;
+    private static final int MAX_TICKS_PER_FRAME = 5;
+    private static final int STARTING_CASH = 2000;
+
     private Window window;
     private Input input;
     private Heightmap heightmap;
@@ -82,11 +96,19 @@ public final class Engine {
     private float dragStartX, dragStartY;
     private static final float DRAG_THRESHOLD_SQ = 5f * 5f;
 
-    private float cashAccumulator = 0f;
+    private float tickAccumulator = 0f;
 
     private final SelectionSystem selectionSystem = new SelectionSystem();
     private final HarvestSystem harvestSystem = new HarvestSystem();
     private final DepositSystem depositSystem = new DepositSystem();
+    private final TargetAcquireSystem targetAcquireSystem = new TargetAcquireSystem();
+    private final CombatSystem combatSystem = new CombatSystem();
+    private final DeathSystem deathSystem = new DeathSystem();
+    private final ProjectileSystem projectileSystem = new ProjectileSystem();
+    private CombatStats stats;
+    private final TeamEconomy economy = new TeamEconomy(TICK_RATE);
+    private final GameEvents events = new GameEvents();
+    private final TracerList tracers = new TracerList();
 
     private static final long WORLD_SEED = 0xC0FFEEL;
 
@@ -122,7 +144,9 @@ public final class Engine {
         heightmap = new Heightmap(mapSize, quad, vScale, WORLD_SEED, plateaus);
         terrainMesh = new TerrainMesh(heightmap);
 
+        stats = CombatStats.load();
         ecs = new EcsWorld();
+        ecs.attachStats(stats);
         SupplyPileScatter.scatter(heightmap, WORLD_SEED, ecs);
 
         physics = new PhysicsWorld();
@@ -154,6 +178,11 @@ public final class Engine {
         minimap = new Minimap(heightmap);
         hud.attachMinimap(minimap);
         hud.attachEcs(ecs);
+        hud.attachWorld(renderer, tracers);
+
+        economy.set(Team.PLAYER, STARTING_CASH);
+        economy.set(Team.ENEMY, STARTING_CASH);
+        hud.state().economy = economy;
 
         visionGrid = new VisionGrid(heightmap.worldSize(), 2.0f);
         hud.attachVisionGrid(visionGrid);
@@ -193,8 +222,6 @@ public final class Engine {
             }
 
             camera.update(input, heightmap, window, dt);
-            physics.step(dt);
-
             camera.updateMatrices(window.aspect());
 
             Vector3f hover = renderer.pickTerrain(
@@ -204,6 +231,11 @@ public final class Engine {
 
             if (input.isKeyJustPressed(GLFW_KEY_F3)) {
                 showNavDebug = !showNavDebug;
+            }
+            if (input.isKeyJustPressed(GLFW_KEY_F5)) {
+                if (stats.reload()) {
+                    System.out.println("[stats] combat.properties reloaded");
+                }
             }
             if (input.isKeyJustPressed(GLFW_KEY_F4) && hover != null) {
                 if (debugPathStart == null) {
@@ -221,23 +253,14 @@ public final class Engine {
 
             HudState state = hud.state();
 
-            int incomeRate = IncomeSystem.totalRate(ecs);
-            state.cashPerSecond = incomeRate;
-            cashAccumulator += incomeRate * dt;
-            if (cashAccumulator >= 1f) {
-                int whole = (int) cashAccumulator;
-                state.cash += whole;
-                cashAccumulator -= whole;
-            }
-
             BuildingGhost ghost = null;
             boolean ghostValid = false;
             if (state.pendingPlacementType != null) {
                 ghostValid = isPlacementValid(hover, state);
                 if (input.isMousePressed(GLFW_MOUSE_BUTTON_RIGHT)) {
                     state.pendingPlacementType = null;
-                } else if (input.isMousePressed(GLFW_MOUSE_BUTTON_LEFT) && ghostValid) {
-                    state.cash -= BuildingEconomy.cost(state.pendingPlacementType);
+                } else if (input.isMousePressed(GLFW_MOUSE_BUTTON_LEFT) && ghostValid
+                        && economy.tryDebit(Team.PLAYER, BuildingEconomy.cost(state.pendingPlacementType))) {
                     Entity entity = ecs.spawnBuilding(
                             state.pendingPlacementType,
                             hover.x, hover.y, hover.z, FOOTPRINT_HALF, Team.PLAYER);
@@ -258,33 +281,64 @@ public final class Engine {
                 handleUnitProduction(state);
             }
 
-            PathFollowSystem.step(ecs, dt);
-            harvestSystem.step(ecs, dt, state, navGrid, pathFinder);
-            depositSystem.step(ecs, state, navGrid, pathFinder);
-            CollisionSystem.step(ecs);
-            TerrainStickSystem.step(ecs, heightmap);
-            PhysxSyncSystem.step(ecs, physics);
-            VisionSystem.step(ecs, visionGrid);
-            fogTexture.update(visionGrid);
-            minimap.update(visionGrid);
-
-            if (harvestSystem.consumeNavDirty()) {
-                NavObstacleSync.rebuild(ecs, navGrid);
-                navDebugMesh.rebuild(navGrid);
+            tickAccumulator += dt;
+            int ticksRun = 0;
+            while (tickAccumulator >= TICK_DT && ticksRun < MAX_TICKS_PER_FRAME) {
+                tick(state);
+                tickAccumulator -= TICK_DT;
+                ticksRun++;
             }
+            if (ticksRun == MAX_TICKS_PER_FRAME && tickAccumulator >= TICK_DT) {
+                tickAccumulator = 0f; // spiral-of-death guard: drop unpayable sim debt
+            }
+            float alpha = Math.min(1f, tickAccumulator / TICK_DT);
 
             renderer.render(window, camera, terrainMesh, ecs,
                     ghost, ghostValid,
                     showNavDebug ? navDebugMesh : null,
                     debugPath,
-                    visionGrid, fogTexture);
+                    visionGrid, fogTexture, alpha);
 
-            hud.frame(dt, window, camera, hover);
-
-            ecs.flushDestroys();
+            hud.frame(dt, window, camera, hover, alpha);
 
             input.endFrame();
             window.swapAndPoll();
+        }
+    }
+
+    /** One fixed 30 Hz simulation step. All sim durations count in ticks, not seconds. */
+    private void tick(HudState state) {
+        RenderInterpSystem.snapshot(ecs);
+
+        state.cashPerSecond = IncomeSystem.totalRate(ecs, Team.PLAYER);
+        economy.tickIncome(Team.PLAYER, state.cashPerSecond);
+        economy.tickIncome(Team.ENEMY, IncomeSystem.totalRate(ecs, Team.ENEMY));
+
+        targetAcquireSystem.step(ecs, visionGrid, stats);
+        combatSystem.step(ecs, navGrid, pathFinder, tracers, events, stats);
+        PathFollowSystem.step(ecs, TICK_DT);
+        projectileSystem.step(ecs, heightmap, targetAcquireSystem.hash(), events, stats);
+        harvestSystem.step(ecs, TICK_DT, state, navGrid, pathFinder);
+        depositSystem.step(ecs, economy, events, navGrid, pathFinder);
+        CollisionSystem.step(ecs);
+        TerrainStickSystem.step(ecs, heightmap);
+        deathSystem.step(ecs, buildingCollider, state, events);
+        WreckSystem.step(ecs);
+        PhysxSyncSystem.step(ecs, physics);
+        physics.step(TICK_DT);
+        VisionSystem.step(ecs, visionGrid);
+        fogTexture.update(visionGrid);
+        minimap.update(visionGrid);
+        tracers.tick();
+        events.clear();
+
+        RenderInterpSystem.capture(ecs);
+        ecs.flushDestroys();
+
+        boolean navDirty = harvestSystem.consumeNavDirty() | deathSystem.consumeNavDirty();
+        if (navDirty) {
+            NavObstacleSync.rebuild(ecs, navGrid);
+            navDebugMesh.rebuild(navGrid);
         }
     }
 
@@ -327,8 +381,19 @@ public final class Engine {
 
         if (!lmbDragging
                 && input.isMousePressed(GLFW_MOUSE_BUTTON_RIGHT)
-                && selectionSystem.anySelected(ecs)
-                && hover != null) {
+                && selectionSystem.anySelected(ecs)) {
+            boolean ctrl = input.isKeyPressed(GLFW_KEY_LEFT_CONTROL)
+                    || input.isKeyPressed(GLFW_KEY_RIGHT_CONTROL);
+            if (ctrl && hover != null) {
+                selectionSystem.issueAttackMove(ecs, hover, navGrid, pathFinder);
+                return;
+            }
+            Entity attackTarget = pickAttackTarget();
+            if (attackTarget != null) {
+                selectionSystem.issueAttack(ecs, attackTarget);
+                return;
+            }
+            if (hover == null) return;
             boolean queue = input.isKeyPressed(GLFW_KEY_LEFT_SHIFT)
                     || input.isKeyPressed(GLFW_KEY_RIGHT_SHIFT);
             Entity pile = pileAt(hover);
@@ -340,10 +405,34 @@ public final class Engine {
         }
     }
 
+    /** Enemy unit (must be currently visible) or enemy building (must be explored) under the cursor. */
+    private Entity pickAttackTarget() {
+        Entity enemyUnit = renderer.pickUnit(
+                input.cursorX(), input.cursorY(),
+                window, camera, ecs, selectionSystem, input.gameWantsMouse(), false);
+        if (enemyUnit != null) {
+            Transform t = enemyUnit.get(Transform.class);
+            if (t != null && visionGrid.stateAtWorld(t.pos.x, t.pos.z) == VisionGrid.VISIBLE) {
+                return enemyUnit;
+            }
+        }
+        Entity enemyBuilding = renderer.pickBuilding(
+                input.cursorX(), input.cursorY(),
+                window, camera, ecs, SELECTION_HEIGHT,
+                input.gameWantsMouse(), false);
+        if (enemyBuilding != null) {
+            Transform t = enemyBuilding.get(Transform.class);
+            if (t != null && visionGrid.stateAtWorld(t.pos.x, t.pos.z) != VisionGrid.UNEXPLORED) {
+                return enemyBuilding;
+            }
+        }
+        return null;
+    }
+
     private void handleSingleClickSelect(HudState state, Vector3f hover, boolean shift) {
         Entity hitUnit = renderer.pickUnit(
                 input.cursorX(), input.cursorY(),
-                window, camera, ecs, selectionSystem, input.gameWantsMouse());
+                window, camera, ecs, selectionSystem, input.gameWantsMouse(), true);
         if (hitUnit != null) {
             clearBuildingSelection(state);
             if (shift) {
@@ -357,7 +446,7 @@ public final class Engine {
         Entity hitBuilding = renderer.pickBuilding(
                 input.cursorX(), input.cursorY(),
                 window, camera, ecs, SELECTION_HEIGHT,
-                input.gameWantsMouse());
+                input.gameWantsMouse(), true);
         if (hitBuilding != null) {
             selectionSystem.deselectAll(ecs);
             syncUnitSelection(state);
@@ -434,12 +523,7 @@ public final class Engine {
     }
 
     private void clearBuildingSelection(HudState state) {
-        state.selectedBuilding = null;
-        state.selectionName = "";
-        state.selectionType = "";
-        state.selectionHp = 0;
-        state.selectionMaxHp = 0;
-        state.selectionVeterancy = 0;
+        state.clearBuildingSelection();
     }
 
     private void syncUnitSelection(HudState state) {
@@ -452,12 +536,12 @@ public final class Engine {
         state.pendingUnitProduction = null;
         UnitType type = UnitType.byName(name);
         if (type == null) {
-            state.cash += BuildingEconomy.unitCost(name);
+            economy.credit(Team.PLAYER, BuildingEconomy.unitCost(name));
             return;
         }
         Entity src = state.selectedBuilding;
         if (src == null) {
-            state.cash += BuildingEconomy.unitCost(name);
+            economy.credit(Team.PLAYER, BuildingEconomy.unitCost(name));
             return;
         }
         Transform st = src.get(Transform.class);
@@ -468,7 +552,7 @@ public final class Engine {
 
     private boolean isPlacementValid(Vector3f hover, HudState state) {
         if (hover == null) return false;
-        if (state.cash < BuildingEconomy.cost(state.pendingPlacementType)) return false;
+        if (!economy.canAfford(Team.PLAYER, BuildingEconomy.cost(state.pendingPlacementType))) return false;
         float cx = hover.x, cz = hover.z, h = FOOTPRINT_HALF;
         float a = heightmap.heightAt(cx - h, cz - h);
         float b = heightmap.heightAt(cx + h, cz - h);

@@ -2,9 +2,13 @@ package com.boot.render;
 
 import com.boot.core.Window;
 import com.boot.ecs.EcsWorld;
+import com.boot.combat.ProjectileKind;
 import com.boot.ecs.components.BuildingType;
 import com.boot.ecs.components.MovementState;
 import com.boot.ecs.components.PathFollower;
+import com.boot.ecs.components.Projectile;
+import com.boot.ecs.components.RenderTransform;
+import com.boot.ecs.components.Wreck;
 import com.boot.ecs.components.Selectable;
 import com.boot.ecs.components.SupplyCash;
 import com.boot.ecs.components.Team;
@@ -97,11 +101,32 @@ public final class Renderer {
         return new Mesh(vb, ib);
     }
 
+    private final Vector3f lerpPos = new Vector3f();
+
+    /** Interpolated render pose: prev/curr sim poses lerped by the tick accumulator alpha. */
+    private Vector3f lerpedPos(dev.dominion.ecs.api.Entity e, Transform t, float alpha) {
+        RenderTransform rt = e.get(RenderTransform.class);
+        if (rt == null) return lerpPos.set(t.pos);
+        return lerpPos.set(
+                rt.prev.x + (rt.curr.x - rt.prev.x) * alpha,
+                rt.prev.y + (rt.curr.y - rt.prev.y) * alpha,
+                rt.prev.z + (rt.curr.z - rt.prev.z) * alpha);
+    }
+
+    private static float lerpedHeading(dev.dominion.ecs.api.Entity e, Transform t, float alpha) {
+        RenderTransform rt = e.get(RenderTransform.class);
+        if (rt == null) return t.heading;
+        float d = rt.currHeading - rt.prevHeading;
+        while (d > Math.PI) d -= (float) (2 * Math.PI);
+        while (d < -Math.PI) d += (float) (2 * Math.PI);
+        return rt.prevHeading + d * alpha;
+    }
+
     public void render(Window window, RtsCamera camera, TerrainMesh terrain,
                        EcsWorld ecs,
                        BuildingGhost ghost, boolean ghostValid,
                        NavDebugMesh navDebug, List<Vector3f> debugPath,
-                       VisionGrid visionGrid, FogTexture fogTexture) {
+                       VisionGrid visionGrid, FogTexture fogTexture, float alpha) {
         glViewport(0, 0, window.framebufferWidth(), window.framebufferHeight());
         glClearColor(0.50f, 0.65f, 0.82f, 1f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -158,13 +183,14 @@ public final class Renderer {
                     Transform t = r.comp1();
                     UnitKind k = r.comp2();
                     Team team = TeamOwner.teamOf(r.entity());
+                    Vector3f p = lerpedPos(r.entity(), t, alpha);
                     if (team == Team.ENEMY
-                            && visionGrid.stateAtWorld(t.pos.x, t.pos.z) != VisionGrid.VISIBLE) return;
+                            && visionGrid.stateAtWorld(p.x, p.z) != VisionGrid.VISIBLE) return;
                     buildingShader.setVec4("uTint", k.type().r, k.type().g, k.type().b, 1f);
                     float halfH = k.type().height * 0.5f;
                     model.identity()
-                            .translate(t.pos.x, t.pos.y + halfH, t.pos.z)
-                            .rotateY(t.heading)
+                            .translate(p.x, p.y + halfH, p.z)
+                            .rotateY(lerpedHeading(r.entity(), t, alpha))
                             .scale(k.type().radius, halfH, k.type().radius);
                     buildingShader.setMat4("uModel", model);
                     cubeMesh.render();
@@ -174,13 +200,14 @@ public final class Renderer {
                     Transform t = r.comp1();
                     UnitKind k = r.comp2();
                     Team team = TeamOwner.teamOf(r.entity());
+                    Vector3f p = lerpedPos(r.entity(), t, alpha);
                     if (team == Team.ENEMY
-                            && visionGrid.stateAtWorld(t.pos.x, t.pos.z) != VisionGrid.VISIBLE) return;
+                            && visionGrid.stateAtWorld(p.x, p.z) != VisionGrid.VISIBLE) return;
                     float[] ring = team == Team.ENEMY ? TEAM_RING_ENEMY : TEAM_RING_PLAYER;
                     buildingShader.setVec4("uTint", ring[0], ring[1], ring[2], ring[3]);
                     float rad = k.type().radius * 1.4f;
                     model.identity()
-                            .translate(t.pos.x, t.pos.y + 0.04f, t.pos.z)
+                            .translate(p.x, p.y + 0.04f, p.z)
                             .scale(rad, 0.03f, rad);
                     buildingShader.setMat4("uModel", model);
                     cubeMesh.render();
@@ -191,15 +218,53 @@ public final class Renderer {
                     if (!r.comp3().selected) return;
                     Transform t = r.comp1();
                     UnitKind k = r.comp2();
+                    Vector3f p = lerpedPos(r.entity(), t, alpha);
                     float[] ringColor = selectionRingColor(r.comp4().state);
                     buildingShader.setVec4("uTint", ringColor[0], ringColor[1], ringColor[2], 1f);
                     float rad = k.type().radius * 1.6f;
                     model.identity()
-                            .translate(t.pos.x, t.pos.y + 0.08f, t.pos.z)
+                            .translate(p.x, p.y + 0.08f, p.z)
                             .scale(rad, 0.06f, rad);
                     buildingShader.setMat4("uModel", model);
                     cubeMesh.render();
                 });
+
+        ecs.dominion().findEntitiesWith(Transform.class, Projectile.class)
+                .stream().forEach(r -> {
+                    Transform t = r.comp1();
+                    Projectile p = r.comp2();
+                    Vector3f pos = lerpedPos(r.entity(), t, alpha);
+                    if (p.kind == ProjectileKind.HOMING) {
+                        buildingShader.setVec4("uTint", 0.95f, 0.95f, 0.90f, 1f);
+                        model.identity().translate(pos.x, pos.y, pos.z).scale(0.18f, 0.18f, 0.45f);
+                    } else {
+                        buildingShader.setVec4("uTint", 0.25f, 0.25f, 0.28f, 1f);
+                        model.identity().translate(pos.x, pos.y, pos.z).scale(0.25f);
+                    }
+                    buildingShader.setMat4("uModel", model);
+                    cubeMesh.render();
+                });
+
+        boolean hasWrecks = ecs.dominion().findEntitiesWith(Wreck.class).iterator().hasNext();
+        if (hasWrecks) {
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(false);
+            ecs.dominion().findEntitiesWith(Transform.class, Wreck.class)
+                    .stream().forEach(r -> {
+                        Transform t = r.comp1();
+                        Wreck w = r.comp2();
+                        float fade = w.ttl / (float) w.maxTtl;
+                        buildingShader.setVec4("uTint", 0.12f, 0.11f, 0.10f, 0.75f * fade);
+                        model.identity()
+                                .translate(t.pos.x, t.pos.y + 0.15f, t.pos.z)
+                                .scale(w.radius, 0.3f, w.radius);
+                        buildingShader.setMat4("uModel", model);
+                        cubeMesh.render();
+                    });
+            glDepthMask(true);
+            glDisable(GL_BLEND);
+        }
 
         if (ghost != null) {
             Mesh mesh = buildingMeshes.get(ghost.name());
@@ -257,9 +322,10 @@ public final class Renderer {
 
     public Entity pickUnit(double cursorX, double cursorY,
                            Window window, RtsCamera camera,
-                           EcsWorld ecs, SelectionSystem selection, boolean enabled) {
+                           EcsWorld ecs, SelectionSystem selection, boolean enabled,
+                           boolean playerOnly) {
         if (!buildCursorRay(cursorX, cursorY, window, camera, enabled)) return null;
-        return selection.pickUnit(ecs, rayOrigin, rayDir, 3000f);
+        return selection.pickUnit(ecs, rayOrigin, rayDir, 3000f, playerOnly);
     }
 
     private final Matrix4f tmpVP = new Matrix4f();
@@ -282,14 +348,14 @@ public final class Renderer {
     public Entity pickBuilding(double cursorX, double cursorY,
                                Window window, RtsCamera camera,
                                EcsWorld ecs, float selectionHeight,
-                               boolean enabled) {
+                               boolean enabled, boolean wantPlayer) {
         if (!buildCursorRay(cursorX, cursorY, window, camera, enabled)) return null;
 
         Entity[] best = { null };
         float[] bestT = { Float.MAX_VALUE };
         ecs.dominion().findEntitiesWith(Transform.class, BuildingType.class)
                 .stream().forEach(r -> {
-                    if (!TeamOwner.isPlayer(r.entity())) return;
+                    if (TeamOwner.isPlayer(r.entity()) != wantPlayer) return;
                     Vector3f p = r.comp1().pos;
                     float h = r.comp2().halfSize();
                     float t = intersectAABB(

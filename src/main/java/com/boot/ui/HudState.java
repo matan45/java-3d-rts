@@ -1,6 +1,8 @@
 package com.boot.ui;
 
 import com.boot.economy.BuildingEconomy;
+import com.boot.economy.TeamEconomy;
+import com.boot.ecs.components.Team;
 import dev.dominion.ecs.api.Entity;
 
 import java.util.ArrayList;
@@ -10,7 +12,8 @@ public final class HudState {
 
     public enum Tab { STRUCTURES, UNITS, UPGRADES }
 
-    public int cash = 2000;
+    /** Authoritative cash lives in TeamEconomy; the HUD only reads/debits through it. */
+    public TeamEconomy economy;
     public int cashPerSecond = 0;
 
     public int powerProduced = 5;
@@ -35,6 +38,19 @@ public final class HudState {
     public float dragX0, dragY0, dragX1, dragY1;
 
     public int mapCashAvailable = 0;
+
+    public int cash() {
+        return economy != null ? economy.cash(Team.PLAYER) : 0;
+    }
+
+    public void clearBuildingSelection() {
+        selectedBuilding = null;
+        selectionName = "";
+        selectionType = "";
+        selectionHp = 0;
+        selectionMaxHp = 0;
+        selectionVeterancy = 0;
+    }
 
     public boolean hasSelection() { return !selectionName.isEmpty(); }
     public boolean hasUnitsSelected() { return !selectedUnits.isEmpty(); }

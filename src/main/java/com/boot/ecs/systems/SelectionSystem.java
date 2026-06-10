@@ -3,15 +3,18 @@ package com.boot.ecs.systems;
 import com.boot.ai.NavGrid;
 import com.boot.ai.PathFinder;
 import com.boot.ecs.EcsWorld;
-import com.boot.ecs.components.BuildingType;
+import com.boot.ecs.components.AttackTarget;
 import com.boot.ecs.components.Harvester;
 import com.boot.ecs.components.MovementState;
 import com.boot.ecs.components.PathFollower;
 import com.boot.ecs.components.Selectable;
 import com.boot.ecs.components.SupplyCash;
+import com.boot.ecs.components.Team;
 import com.boot.ecs.components.TeamOwner;
 import com.boot.ecs.components.Transform;
 import com.boot.ecs.components.UnitKind;
+import com.boot.ecs.components.UnitOrder;
+import com.boot.ecs.components.Weapon;
 import dev.dominion.ecs.api.Entity;
 import org.joml.Vector3f;
 
@@ -75,13 +78,14 @@ public final class SelectionSystem {
                           NavGrid grid, PathFinder pathFinder) {
         int gx = grid.toCellI(target.x);
         int gz = grid.toCellJ(target.z);
-        ecs.dominion().findEntitiesWith(Selectable.class, Transform.class, PathFollower.class, Harvester.class)
+        ecs.dominion().findEntitiesWith(Selectable.class, Transform.class, PathFollower.class, UnitOrder.class)
                 .stream().forEach(r -> {
                     if (!TeamOwner.isPlayer(r.entity())) return;
                     if (!r.comp1().selected) return;
                     Transform t = r.comp2();
                     PathFollower pf = r.comp3();
-                    Harvester h = r.comp4();
+                    UnitOrder order = r.comp4();
+                    Harvester h = r.entity().get(Harvester.class);
                     int sx, sz;
                     if (queue && !pf.path.isEmpty()) {
                         Vector3f last = pf.path.peekLast();
@@ -95,13 +99,63 @@ public final class SelectionSystem {
                     if (!pathFinder.findPathToNearest(sx, sz, gx, gz, 24, pathScratch)) return;
                     if (!queue) {
                         pf.path.clear();
-                        h.targetPile = null;
-                        h.dropoff = null;
+                        if (h != null) {
+                            h.targetPile = null;
+                            h.dropoff = null;
+                        }
                     }
                     for (int i = 1; i < pathScratch.size(); i++) {
                         pf.path.add(new Vector3f(pathScratch.get(i)));
                     }
-                    if (!pf.path.isEmpty()) pf.state = MovementState.MOVING;
+                    if (!pf.path.isEmpty()) {
+                        pf.state = MovementState.MOVING;
+                        order.kind = UnitOrder.Kind.MOVE;
+                        order.entity = null;
+                    }
+                });
+    }
+
+    public void issueAttack(EcsWorld ecs, Entity target) {
+        if (target == null) return;
+        ecs.dominion().findEntitiesWith(Selectable.class, UnitOrder.class)
+                .stream().forEach(r -> {
+                    if (!TeamOwner.isPlayer(r.entity())) return;
+                    if (!r.comp1().selected) return;
+                    if (!r.entity().has(Weapon.class)) return;
+                    UnitOrder order = r.comp2();
+                    order.kind = UnitOrder.Kind.ATTACK_TARGET;
+                    order.entity = target;
+                    AttackTarget at = r.entity().get(AttackTarget.class);
+                    if (at != null) {
+                        at.target = target;
+                        at.repathCooldown = 0;
+                    }
+                });
+    }
+
+    public void issueAttackMove(EcsWorld ecs, Vector3f point,
+                                NavGrid grid, PathFinder pathFinder) {
+        ecs.dominion().findEntitiesWith(Selectable.class, Transform.class, PathFollower.class, UnitOrder.class)
+                .stream().forEach(r -> {
+                    if (!TeamOwner.isPlayer(r.entity())) return;
+                    if (!r.comp1().selected) return;
+                    Transform t = r.comp2();
+                    PathFollower pf = r.comp3();
+                    UnitOrder order = r.comp4();
+                    if (!UnitAi.pathfindTo(t, pf, grid, pathFinder, point.x, point.z, pathScratch)) return;
+                    pf.state = MovementState.MOVING;
+                    order.entity = null;
+                    if (r.entity().has(Weapon.class)) {
+                        order.kind = UnitOrder.Kind.ATTACK_MOVE;
+                        order.point.set(point);
+                    } else {
+                        order.kind = UnitOrder.Kind.MOVE;
+                        Harvester h = r.entity().get(Harvester.class);
+                        if (h != null) {
+                            h.targetPile = null;
+                            h.dropoff = null;
+                        }
+                    }
                 });
     }
 
@@ -122,6 +176,11 @@ public final class SelectionSystem {
                     h.dropoff = null;
                     if (UnitAi.pathfindTo(t, pf, grid, pathFinder, pileT.pos.x, pileT.pos.z, pathScratch)) {
                         pf.state = MovementState.MOVING_TO_PILE;
+                        UnitOrder order = r.entity().get(UnitOrder.class);
+                        if (order != null) {
+                            order.kind = UnitOrder.Kind.HARVEST;
+                            order.entity = null;
+                        }
                     } else {
                         pf.state = MovementState.IDLE;
                         h.targetPile = null;
@@ -129,12 +188,17 @@ public final class SelectionSystem {
                 });
     }
 
-    public Entity pickUnit(EcsWorld ecs, Vector3f rayOrigin, Vector3f rayDir, float maxDist) {
+    public Entity pickUnit(EcsWorld ecs, Vector3f rayOrigin, Vector3f rayDir, float maxDist,
+                           boolean playerOnly) {
         Entity[] best = { null };
         float[] bestT = { maxDist };
         ecs.dominion().findEntitiesWith(Transform.class, UnitKind.class)
                 .stream().forEach(r -> {
-                    if (!TeamOwner.isPlayer(r.entity())) return;
+                    if (playerOnly) {
+                        if (!TeamOwner.isPlayer(r.entity())) return;
+                    } else {
+                        if (TeamOwner.teamOf(r.entity()) != Team.ENEMY) return;
+                    }
                     Transform tt = r.comp1();
                     UnitKind k = r.comp2();
                     float rad = k.type().radius;
