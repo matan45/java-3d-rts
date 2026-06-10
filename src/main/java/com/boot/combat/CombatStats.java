@@ -1,5 +1,6 @@
 package com.boot.combat;
 
+import com.boot.economy.BuildingEconomy;
 import com.boot.units.UnitType;
 
 import java.io.IOException;
@@ -8,9 +9,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 
 /**
  * All combat balance numbers, loaded from stats/combat.properties.
@@ -27,6 +31,8 @@ public final class CombatStats {
     private final Map<UnitType, Integer> hp = new EnumMap<>(UnitType.class);
     private final Map<UnitType, ArmorClass> armor = new EnumMap<>(UnitType.class);
     private final Map<UnitType, WeaponSpec> weapons = new EnumMap<>(UnitType.class);
+    /** Keyed by normalized building name (UPPER_SNAKE of the display name). */
+    private final Map<String, WeaponSpec> buildingWeapons = new HashMap<>();
     private final float[][] table = new float[DamageType.values().length][ArmorClass.values().length];
     private int buildingHp = 300;
 
@@ -56,6 +62,8 @@ public final class CombatStats {
         armor.putAll(fresh.armor);
         weapons.clear();
         weapons.putAll(fresh.weapons);
+        buildingWeapons.clear();
+        buildingWeapons.putAll(fresh.buildingWeapons);
         for (int i = 0; i < table.length; i++) {
             System.arraycopy(fresh.table[i], 0, table[i], 0, table[i].length);
         }
@@ -66,7 +74,14 @@ public final class CombatStats {
     public int hp(UnitType type) { return hp.getOrDefault(type, 100); }
     public ArmorClass armor(UnitType type) { return armor.getOrDefault(type, ArmorClass.INFANTRY); }
     public WeaponSpec weapon(UnitType type) { return weapons.get(type); }
+    public WeaponSpec buildingWeapon(String buildingName) {
+        return buildingName != null ? buildingWeapons.get(normalize(buildingName)) : null;
+    }
     public int buildingHp() { return buildingHp; }
+
+    public static String normalize(String buildingName) {
+        return buildingName.trim().toUpperCase().replace(' ', '_');
+    }
     public float multiplier(DamageType damage, ArmorClass armorClass) {
         return table[damage.ordinal()][armorClass.ordinal()];
     }
@@ -135,15 +150,36 @@ public final class CombatStats {
             }
         }
 
+        Set<String> buildingKeys = new HashSet<>();
+        for (String name : BuildingEconomy.allBuildings()) buildingKeys.add(normalize(name));
+        for (String key : buildingKeys) {
+            String prefix = "bweapon." + key + ".";
+            if (props.stringPropertyNames().stream().anyMatch(k -> k.startsWith(prefix))) {
+                Float range = parseFloat(props, prefix + "range", errors);
+                Integer damage = parseInt(props, prefix + "damage", errors);
+                Integer cooldown = parseInt(props, prefix + "cooldownTicks", errors);
+                Float acquire = parseFloat(props, prefix + "acquireRange", errors);
+                DamageType dType = parseEnum(props, prefix + "damageType", DamageType.class, errors);
+                ProjectileKind kind = parseEnum(props, prefix + "kind", ProjectileKind.class, errors);
+                Float splash = parseFloat(props, prefix + "splash", errors);
+                Float speed = parseFloat(props, prefix + "projectileSpeed", errors);
+                if (range != null && damage != null && cooldown != null && acquire != null
+                        && dType != null && kind != null && splash != null && speed != null) {
+                    buildingWeapons.put(key, new WeaponSpec(range, damage, cooldown, acquire,
+                            dType, kind, splash, speed));
+                }
+            }
+        }
+
         Integer bHp = parseInt(props, "building.hp", errors);
         if (bHp != null) buildingHp = bHp;
 
-        validateKeys(props, errors);
+        validateKeys(props, buildingKeys, errors);
         return errors;
     }
 
-    /** Every key must reference a real unit/damage type/armor class — catches typos at boot. */
-    private static void validateKeys(Properties props, List<String> errors) {
+    /** Every key must reference a real unit/building/damage type/armor class — catches typos at boot. */
+    private static void validateKeys(Properties props, Set<String> buildingKeys, List<String> errors) {
         for (String key : props.stringPropertyNames()) {
             String[] parts = key.split("\\.");
             boolean ok = switch (parts[0]) {
@@ -152,6 +188,7 @@ public final class CombatStats {
                         && enumExists(DamageType.class, parts[1])
                         && enumExists(ArmorClass.class, parts[2]);
                 case "unit", "weapon" -> parts.length == 3 && unitExists(parts[1]);
+                case "bweapon" -> parts.length == 3 && buildingKeys.contains(parts[1]);
                 default -> false;
             };
             if (!ok) errors.add("unknown key '" + key + "'");

@@ -20,6 +20,8 @@ public final class TargetAcquireSystem {
 
     /** Auto-acquired targets are dropped once they get this far beyond acquire range. */
     private static final float DROP_RANGE_FACTOR = 1.5f;
+    /** Armed enemies win target selection over bystanders within this distance edge. */
+    private static final float THREAT_BONUS = 8f;
 
     private final SpatialHash hash = new SpatialHash(8f);
 
@@ -34,15 +36,17 @@ public final class TargetAcquireSystem {
                 .stream().forEach(r -> {
                     if (r.comp3().hp <= 0) return;
                     Transform t = r.comp1();
+                    boolean armed = stats.weapon(r.comp2().type()) != null;
                     hash.insert(r.entity(), t.pos.x, t.pos.z, r.comp2().type().radius,
-                            TeamOwner.teamOf(r.entity()), false);
+                            TeamOwner.teamOf(r.entity()), false, armed);
                 });
         ecs.dominion().findEntitiesWith(Transform.class, BuildingType.class, HealthState.class)
                 .stream().forEach(r -> {
                     if (r.comp3().hp <= 0) return;
                     Transform t = r.comp1();
+                    boolean armed = stats.buildingWeapon(r.comp2().name()) != null;
                     hash.insert(r.entity(), t.pos.x, t.pos.z, r.comp2().halfSize(),
-                            TeamOwner.teamOf(r.entity()), true);
+                            TeamOwner.teamOf(r.entity()), true, armed);
                 });
 
         ecs.dominion().findEntitiesWith(Transform.class, Weapon.class, UnitOrder.class, AttackTarget.class)
@@ -50,8 +54,7 @@ public final class TargetAcquireSystem {
                     Transform t = r.comp1();
                     UnitOrder order = r.comp3();
                     AttackTarget at = r.comp4();
-                    UnitKind kind = r.entity().get(UnitKind.class);
-                    WeaponSpec spec = kind != null ? stats.weapon(kind.type()) : null;
+                    WeaponSpec spec = CombatSystem.specOf(r.entity(), stats);
                     if (spec == null) return;
                     Team team = TeamOwner.teamOf(r.entity());
                     switch (order.kind) {
@@ -65,6 +68,10 @@ public final class TargetAcquireSystem {
                             }
                         }
                         case IDLE, ATTACK_MOVE -> {
+                            if (order.stance == UnitOrder.Stance.HOLD_FIRE) {
+                                at.target = null;
+                                return;
+                            }
                             float dropRange = spec.acquireRange() * DROP_RANGE_FACTOR;
                             if (!keepTarget(at.target, t, dropRange)) at.target = null;
                             if (at.target == null) {
@@ -79,10 +86,10 @@ public final class TargetAcquireSystem {
 
     private Entity acquire(Transform t, WeaponSpec spec, Team team, VisionGrid vision) {
         float range = spec.acquireRange();
-        SpatialHash.Entry e = hash.nearestEnemy(t.pos.x, t.pos.z, range, team,
+        SpatialHash.Entry e = hash.nearestEnemy(t.pos.x, t.pos.z, range, team, THREAT_BONUS,
                 en -> !en.building() && unitVisibleTo(team, en, vision));
         if (e == null) {
-            e = hash.nearestEnemy(t.pos.x, t.pos.z, range, team,
+            e = hash.nearestEnemy(t.pos.x, t.pos.z, range, team, THREAT_BONUS,
                     en -> en.building() && buildingKnownTo(team, en, vision));
         }
         return e != null ? e.entity() : null;

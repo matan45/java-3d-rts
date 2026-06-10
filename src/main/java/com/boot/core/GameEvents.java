@@ -9,7 +9,7 @@ import java.util.List;
  */
 public final class GameEvents {
 
-    public enum Type { UNIT_FIRED, UNIT_DIED, BUILDING_DESTROYED, CASH_DEPOSITED, EXPLOSION }
+    public enum Type { UNIT_FIRED, UNIT_DIED, UNIT_DAMAGED, BUILDING_DESTROYED, CASH_DEPOSITED, EXPLOSION }
 
     public record Event(Type type, float x, float y, float z) {}
 

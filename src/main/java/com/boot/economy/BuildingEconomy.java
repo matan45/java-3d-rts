@@ -62,6 +62,10 @@ public final class BuildingEconomy {
 
     private BuildingEconomy() {}
 
+    public static java.util.Set<String> allBuildings() {
+        return java.util.Collections.unmodifiableSet(COST.keySet());
+    }
+
     public static int cost(String name) {
         if (name == null) return 0;
         Integer v = COST.get(name);

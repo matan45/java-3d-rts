@@ -41,6 +41,7 @@ import com.boot.render.TerrainMesh;
 import com.boot.ui.Hud;
 import com.boot.ui.HudState;
 import com.boot.ui.Minimap;
+import com.boot.ui.MinimapPings;
 import com.boot.units.UnitType;
 import com.boot.world.BuildingGhost;
 import com.boot.world.Heightmap;
@@ -109,6 +110,11 @@ public final class Engine {
     private final TeamEconomy economy = new TeamEconomy(TICK_RATE);
     private final GameEvents events = new GameEvents();
     private final TracerList tracers = new TracerList();
+    private final ControlGroups controlGroups = new ControlGroups();
+    private final MinimapPings pings = new MinimapPings();
+
+    private int lastRecallIdx = -1;
+    private double lastRecallTime;
 
     private static final long WORLD_SEED = 0xC0FFEEL;
 
@@ -183,6 +189,7 @@ public final class Engine {
         economy.set(Team.PLAYER, STARTING_CASH);
         economy.set(Team.ENEMY, STARTING_CASH);
         hud.state().economy = economy;
+        hud.attachPings(pings);
 
         visionGrid = new VisionGrid(heightmap.worldSize(), 2.0f);
         hud.attachVisionGrid(visionGrid);
@@ -277,6 +284,8 @@ public final class Engine {
                 handleSelectionInput(state, hover);
             }
 
+            handleControlGroups(state);
+
             if (state.pendingUnitProduction != null) {
                 handleUnitProduction(state);
             }
@@ -322,7 +331,7 @@ public final class Engine {
         depositSystem.step(ecs, economy, events, navGrid, pathFinder);
         CollisionSystem.step(ecs);
         TerrainStickSystem.step(ecs, heightmap);
-        deathSystem.step(ecs, buildingCollider, state, events);
+        deathSystem.step(ecs, buildingCollider, state, events, controlGroups);
         WreckSystem.step(ecs);
         PhysxSyncSystem.step(ecs, physics);
         physics.step(TICK_DT);
@@ -330,6 +339,10 @@ public final class Engine {
         fogTexture.update(visionGrid);
         minimap.update(visionGrid);
         tracers.tick();
+        for (GameEvents.Event e : events.events()) {
+            if (e.type() == GameEvents.Type.UNIT_DAMAGED) pings.add(e.x(), e.z());
+        }
+        pings.tick();
         events.clear();
 
         RenderInterpSystem.capture(ecs);
@@ -403,6 +416,47 @@ public final class Engine {
                 selectionSystem.issueMove(ecs, hover, queue, navGrid, pathFinder);
             }
         }
+    }
+
+    private void handleControlGroups(HudState state) {
+        boolean ctrl = input.isKeyPressed(GLFW_KEY_LEFT_CONTROL)
+                || input.isKeyPressed(GLFW_KEY_RIGHT_CONTROL);
+        for (int i = 1; i <= 9; i++) {
+            if (!input.isKeyJustPressed(GLFW_KEY_0 + i)) continue;
+            if (ctrl) {
+                controlGroups.assign(i, selectionSystem.selectedUnits(ecs));
+                continue;
+            }
+            List<Entity> group = controlGroups.group(i);
+            if (group.isEmpty()) continue;
+            selectionSystem.deselectAll(ecs);
+            for (Entity e : group) selectionSystem.addToSelection(e);
+            clearBuildingSelection(state);
+            syncUnitSelection(state);
+
+            double now = glfwGetTime();
+            if (i == lastRecallIdx && now - lastRecallTime < 0.4) {
+                centerCameraOn(group);
+            }
+            lastRecallIdx = i;
+            lastRecallTime = now;
+        }
+    }
+
+    private void centerCameraOn(List<Entity> group) {
+        float cx = 0f, cz = 0f;
+        int n = 0;
+        for (Entity e : group) {
+            Transform t = e.get(Transform.class);
+            if (t == null) continue;
+            cx += t.pos.x;
+            cz += t.pos.z;
+            n++;
+        }
+        if (n == 0) return;
+        cx /= n;
+        cz /= n;
+        camera.target().set(cx, heightmap.heightAt(cx, cz), cz);
     }
 
     /** Enemy unit (must be currently visible) or enemy building (must be explored) under the cursor. */

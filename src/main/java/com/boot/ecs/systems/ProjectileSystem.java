@@ -79,7 +79,9 @@ public final class ProjectileSystem {
         ecs.requestDestroy(self);
         events.emit(GameEvents.Type.EXPLOSION, t.pos.x, t.pos.y, t.pos.z);
         if (directHit != null) {
-            DamageApplier.apply(directHit, p.damage, p.damageType, stats);
+            if (DamageApplier.apply(directHit, p.damage, p.damageType, stats, events)) {
+                CombatSystem.creditKill(p.shooter);
+            }
         }
         if (p.splash > 0 && hash != null) {
             hash.forEachEnemyInCircle(t.pos.x, t.pos.z, p.splash, p.shooterTeam, entry -> {
@@ -88,7 +90,9 @@ public final class ProjectileSystem {
                 float ez = entry.z() - t.pos.z;
                 float d = Math.max(0f, (float) Math.sqrt(ex * ex + ez * ez) - entry.radius());
                 float falloff = 1f - SPLASH_FALLOFF * Math.min(1f, d / p.splash);
-                DamageApplier.apply(entry.entity(), Math.round(p.damage * falloff), p.damageType, stats);
+                if (DamageApplier.apply(entry.entity(), Math.round(p.damage * falloff), p.damageType, stats, events)) {
+                    CombatSystem.creditKill(p.shooter);
+                }
             });
         }
     }

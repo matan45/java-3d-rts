@@ -3,8 +3,12 @@ package com.boot.ui;
 import com.boot.combat.TracerList;
 import com.boot.core.Window;
 import com.boot.ecs.EcsWorld;
+import com.boot.ecs.components.AttackTarget;
 import com.boot.ecs.components.BuildingType;
+import com.boot.ecs.components.Harvester;
 import com.boot.ecs.components.HealthState;
+import com.boot.ecs.components.MovementState;
+import com.boot.ecs.components.PathFollower;
 import com.boot.ecs.components.RenderTransform;
 import com.boot.ecs.components.Selectable;
 import com.boot.ecs.components.SupplyCash;
@@ -12,10 +16,13 @@ import com.boot.ecs.components.Team;
 import com.boot.ecs.components.TeamOwner;
 import com.boot.ecs.components.Transform;
 import com.boot.ecs.components.UnitKind;
+import com.boot.ecs.components.UnitOrder;
+import com.boot.ecs.components.Veterancy;
 import com.boot.economy.BuildingEconomy;
 import com.boot.render.Renderer;
 import com.boot.world.RtsCamera;
 import com.boot.world.VisionGrid;
+import dev.dominion.ecs.api.Entity;
 import imgui.ImDrawList;
 import imgui.ImGui;
 import imgui.ImGuiIO;
@@ -39,6 +46,7 @@ public final class Hud {
     private VisionGrid visionGrid;
     private Renderer renderer;
     private TracerList tracers;
+    private MinimapPings pings;
 
     private double frameMsEma = 16.0;
 
@@ -92,6 +100,10 @@ public final class Hud {
     public void attachWorld(Renderer renderer, TracerList tracers) {
         this.renderer = renderer;
         this.tracers = tracers;
+    }
+
+    public void attachPings(MinimapPings pings) {
+        this.pings = pings;
     }
 
     public HudState state() { return state; }
@@ -350,6 +362,17 @@ public final class Hud {
                     });
         }
 
+        if (pings != null) {
+            for (MinimapPings.Ping p : pings.pings()) {
+                float px = cursor.x + (p.x / ws) * size;
+                float pz = cursor.y + (p.z / ws) * size;
+                float frac = p.ttl / (float) MinimapPings.MAX_TTL;
+                int alpha = (int) (90 + 165 * frac);
+                int col = (alpha << 24) | 0x2233FF; // red, fading out
+                dl.addCircle(px, pz, 3f + 3f * (1f - frac), col, 0, 2f);
+            }
+        }
+
         float cx = cursor.x + (camera.target().x / ws) * size;
         float cy = cursor.y + (camera.target().z / ws) * size;
         float viewExtent = Math.min(size * 0.5f, (camera.distance() / ws) * size * 0.9f);
@@ -378,17 +401,32 @@ public final class Hud {
                         ? state.selectedUnits.get(0).get(UnitKind.class).type().label
                         : n + " units selected";
                 ImGui.text(title);
+                if (n == 1) {
+                    Veterancy vet = state.selectedUnits.get(0).get(Veterancy.class);
+                    if (vet != null && vet.rank > 0) {
+                        ImGui.sameLine();
+                        ImGui.dummy(6, 0);
+                        ImGui.sameLine();
+                        drawVeterancyChevrons(vet.rank);
+                    }
+                }
                 ImGui.sameLine();
                 ImGui.dummy(12, 0);
                 ImGui.sameLine();
 
-                String[] cmds = { "Move", "Attack", "Stop", "Guard", "Force Fire", "Garrison" };
-                for (int i = 0; i < cmds.length; i++) {
-                    ImGui.pushStyleColor(ImGuiCol.Button, 0xFF2A323D);
-                    ImGui.pushStyleColor(ImGuiCol.ButtonHovered, 0xFF3A4555);
-                    ImGui.button(cmds[i], 72, 36);
-                    ImGui.popStyleColor(2);
-                    if (i < cmds.length - 1) ImGui.sameLine();
+                UnitOrder.Stance active = currentStance();
+                if (commandButton("Stop", false)) applyStop();
+                ImGui.sameLine();
+                if (commandButton("Aggressive", active == UnitOrder.Stance.AGGRESSIVE)) {
+                    applyStance(UnitOrder.Stance.AGGRESSIVE);
+                }
+                ImGui.sameLine();
+                if (commandButton("Guard", active == UnitOrder.Stance.GUARD)) {
+                    applyStance(UnitOrder.Stance.GUARD);
+                }
+                ImGui.sameLine();
+                if (commandButton("Hold Fire", active == UnitOrder.Stance.HOLD_FIRE)) {
+                    applyStance(UnitOrder.Stance.HOLD_FIRE);
                 }
             } else {
                 ImGui.text(state.selectionName);
@@ -426,6 +464,54 @@ public final class Hud {
         ImGui.end();
         ImGui.popStyleVar();
         ImGui.popStyleColor();
+    }
+
+    private boolean commandButton(String label, boolean active) {
+        ImGui.pushStyleColor(ImGuiCol.Button, active ? COL_TAB_ON : 0xFF2A323D);
+        ImGui.pushStyleColor(ImGuiCol.ButtonHovered, active ? COL_TAB_ON : 0xFF3A4555);
+        boolean clicked = ImGui.button(label, 84, 36);
+        ImGui.popStyleColor(2);
+        return clicked;
+    }
+
+    private UnitOrder.Stance currentStance() {
+        for (Entity e : state.selectedUnits) {
+            if (!e.isEnabled()) continue;
+            UnitOrder o = e.get(UnitOrder.class);
+            if (o != null) return o.stance;
+        }
+        return null;
+    }
+
+    private void applyStance(UnitOrder.Stance stance) {
+        for (Entity e : state.selectedUnits) {
+            if (!e.isEnabled()) continue;
+            UnitOrder o = e.get(UnitOrder.class);
+            if (o != null) o.stance = stance;
+        }
+    }
+
+    private void applyStop() {
+        for (Entity e : state.selectedUnits) {
+            if (!e.isEnabled()) continue;
+            PathFollower pf = e.get(PathFollower.class);
+            if (pf != null) {
+                pf.path.clear();
+                pf.state = MovementState.IDLE;
+            }
+            UnitOrder o = e.get(UnitOrder.class);
+            if (o != null) {
+                o.kind = UnitOrder.Kind.IDLE;
+                o.entity = null;
+            }
+            AttackTarget at = e.get(AttackTarget.class);
+            if (at != null) at.target = null;
+            Harvester h = e.get(Harvester.class);
+            if (h != null) {
+                h.targetPile = null;
+                h.dropoff = null;
+            }
+        }
     }
 
     private void drawVeterancyChevrons(int vet) {
@@ -510,6 +596,10 @@ public final class Hud {
                     y += k.type().height + 0.7f;
                     if (!renderer.projectToScreen(x, y, z, camera, window, projA)) return;
                     drawHealthBar(dl, projA[0], projA[1], 26f, hp.hp / (float) hp.maxHp);
+                    Veterancy vet = r.entity().get(Veterancy.class);
+                    if (vet != null && vet.rank > 0) {
+                        drawRankChevrons(dl, projA[0], projA[1] - 7f, vet.rank);
+                    }
                 });
 
         ecs.dominion().findEntitiesWith(Transform.class, BuildingType.class, HealthState.class)
@@ -524,6 +614,16 @@ public final class Hud {
                     if (!renderer.projectToScreen(t.pos.x, t.pos.y + 11f, t.pos.z, camera, window, projA)) return;
                     drawHealthBar(dl, projA[0], projA[1], 44f, hp.hp / (float) hp.maxHp);
                 });
+    }
+
+    private static void drawRankChevrons(ImDrawList dl, float cx, float cy, int rank) {
+        float w = 5f, h = 4f, gap = 2f;
+        float total = rank * w + (rank - 1) * gap;
+        float x0 = cx - total * 0.5f;
+        for (int i = 0; i < rank; i++) {
+            float x = x0 + i * (w + gap);
+            dl.addTriangleFilled(x, cy, x + w * 0.5f, cy - h, x + w, cy, COL_CASH);
+        }
     }
 
     private static void drawHealthBar(ImDrawList dl, float cx, float cy, float w, float frac) {

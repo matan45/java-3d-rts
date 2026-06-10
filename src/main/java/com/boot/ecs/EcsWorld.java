@@ -23,6 +23,7 @@ import com.boot.ecs.components.UnitKind;
 import com.boot.ecs.components.Projectile;
 import com.boot.ecs.components.UnitOrder;
 import com.boot.ecs.components.UnitTag;
+import com.boot.ecs.components.Veterancy;
 import com.boot.ecs.components.Weapon;
 import com.boot.ecs.components.Wreck;
 import com.boot.economy.BuildingEconomy;
@@ -79,17 +80,27 @@ public final class EcsWorld {
     }
 
     public Entity spawnBuilding(String name, float cx, float cy, float cz, float halfSize, Team team) {
-        return dominion.createEntity(
-                new Transform(cx, cy, cz),
-                new BuildingType(name, halfSize),
-                new Renderable(Renderable.Kind.BUILDING_MESH,
-                        BUILDING_TINT_R, BUILDING_TINT_G, BUILDING_TINT_B, 1f,
-                        halfSize, halfSize, halfSize, name),
-                new HealthState(buildingHp(), buildingHp()),
-                new IncomeSource(BuildingEconomy.income(name)),
-                new TeamOwner(team),
-                BuildingTag.INSTANCE
-        );
+        List<Object> comps = new ArrayList<>(11);
+        comps.add(new Transform(cx, cy, cz));
+        comps.add(new BuildingType(name, halfSize));
+        comps.add(new Renderable(Renderable.Kind.BUILDING_MESH,
+                BUILDING_TINT_R, BUILDING_TINT_G, BUILDING_TINT_B, 1f,
+                halfSize, halfSize, halfSize, name));
+        comps.add(new HealthState(buildingHp(), buildingHp()));
+        comps.add(new IncomeSource(BuildingEconomy.income(name)));
+        comps.add(new TeamOwner(team));
+        comps.add(BuildingTag.INSTANCE);
+        if (stats != null && stats.buildingWeapon(name) != null) {
+            // base defenses run through the same CombatSystem path as units;
+            // GUARD stance keeps the (pathless) chase branch off
+            comps.add(new Weapon());
+            comps.add(new AttackTarget());
+            UnitOrder order = new UnitOrder();
+            order.stance = UnitOrder.Stance.GUARD;
+            comps.add(order);
+            comps.add(new PathFollower());
+        }
+        return dominion.createEntity(comps.toArray());
     }
 
     public Entity spawnUnit(UnitType type, float x, float y, float z, Team team) {
@@ -115,19 +126,21 @@ public final class EcsWorld {
         if (stats != null && stats.weapon(type) != null) {
             comps.add(new Weapon());
             comps.add(new AttackTarget());
+            comps.add(new Veterancy());
         }
         return dominion.createEntity(comps.toArray());
     }
 
     /** Spawns a shell/missile. Ballistic velocity is precomputed to land on targetPos. */
-    public Entity spawnProjectile(Team team, WeaponSpec spec,
+    public Entity spawnProjectile(Team team, WeaponSpec spec, int damage, Entity shooter,
                                   float x, float y, float z,
                                   Entity homingTarget,
                                   float tx, float ty, float tz, float aimHeight) {
         Projectile p = new Projectile();
         p.shooterTeam = team;
+        p.shooter = shooter;
         p.damageType = spec.damageType();
-        p.damage = spec.damage();
+        p.damage = damage;
         p.splash = spec.splashRadius();
         p.kind = spec.kind();
         p.speed = spec.projectileSpeed();

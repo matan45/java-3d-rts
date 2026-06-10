@@ -11,6 +11,8 @@ public final class Projectile {
     public static final int TICKS_PER_SEC = 30;
 
     public Team shooterTeam;
+    /** For kill credit / veterancy; may be dead by impact time. */
+    public Entity shooter;
     public DamageType damageType;
     public int damage;
     public float splash;

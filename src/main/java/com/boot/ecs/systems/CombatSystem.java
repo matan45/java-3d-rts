@@ -18,6 +18,7 @@ import com.boot.ecs.components.TeamOwner;
 import com.boot.ecs.components.Transform;
 import com.boot.ecs.components.UnitKind;
 import com.boot.ecs.components.UnitOrder;
+import com.boot.ecs.components.Veterancy;
 import com.boot.ecs.components.Weapon;
 import dev.dominion.ecs.api.Entity;
 import org.joml.Vector3f;
@@ -49,8 +50,7 @@ public final class CombatSystem {
                     UnitOrder order = r.comp3();
                     AttackTarget at = r.comp4();
                     PathFollower pf = r.comp5();
-                    UnitKind kind = r.entity().get(UnitKind.class);
-                    WeaponSpec spec = kind != null ? stats.weapon(kind.type()) : null;
+                    WeaponSpec spec = specOf(r.entity(), stats);
 
                     if (w.cooldown > 0) w.cooldown--;
                     if (order.kind == UnitOrder.Kind.MOVE && pf.path.isEmpty()) {
@@ -78,15 +78,25 @@ public final class CombatSystem {
                         t.heading = (float) Math.atan2(dx, dz);
                         if (w.cooldown <= 0) {
                             w.cooldown = spec.cooldownTicks();
-                            fire(ecs, r.entity(), t, kind, spec, target, tt, tracers, events, stats);
+                            fire(ecs, r.entity(), t, spec, target, tt, tracers, events, stats);
                         }
-                    } else if (at.repathCooldown-- <= 0) {
+                    } else if (order.stance == UnitOrder.Stance.AGGRESSIVE
+                            && at.repathCooldown-- <= 0) {
+                        // GUARD/buildings hold position; only aggressive units chase
                         at.repathCooldown = CHASE_REPATH_TICKS;
                         if (UnitAi.pathfindTo(t, pf, grid, pathFinder, tt.pos.x, tt.pos.z, scratch)) {
                             pf.state = MovementState.MOVING;
                         }
                     }
                 });
+    }
+
+    /** Live weapon spec for any shooter — unit (by UnitType) or armed building (by name). */
+    static WeaponSpec specOf(Entity shooter, CombatStats stats) {
+        UnitKind kind = shooter.get(UnitKind.class);
+        if (kind != null) return stats.weapon(kind.type());
+        BuildingType bt = shooter.get(BuildingType.class);
+        return bt != null ? stats.buildingWeapon(bt.name()) : null;
     }
 
     private void disengage(Transform t, UnitOrder order, PathFollower pf,
@@ -108,26 +118,38 @@ public final class CombatSystem {
         }
     }
 
-    private static void fire(EcsWorld ecs, Entity shooter, Transform t, UnitKind shooterKind,
+    private static void fire(EcsWorld ecs, Entity shooter, Transform t,
                              WeaponSpec spec, Entity target, Transform tt,
                              TracerList tracers, GameEvents events, CombatStats stats) {
         Team team = TeamOwner.teamOf(shooter);
-        float muzzleY = t.pos.y + (shooterKind != null ? shooterKind.type().height * 0.75f : 1.2f);
+        UnitKind shooterKind = shooter.get(UnitKind.class);
+        float muzzleY = t.pos.y + (shooterKind != null
+                ? shooterKind.type().height * 0.75f
+                : 6f); // armed buildings fire from their roofline
         float aimH = targetAimHeight(target);
+        Veterancy vet = shooter.get(Veterancy.class);
+        int damage = Math.round(spec.damage() * (vet != null ? vet.damageMultiplier() : 1f));
         switch (spec.kind()) {
             case HITSCAN -> {
-                DamageApplier.apply(target, spec.damage(), spec.damageType(), stats);
+                boolean killed = DamageApplier.apply(target, damage, spec.damageType(), stats, events);
+                if (killed) creditKill(shooter);
                 tracers.add(t.pos.x, muzzleY, t.pos.z,
                         tt.pos.x, tt.pos.y + aimH, tt.pos.z, TRACER_TTL_TICKS);
             }
-            case BALLISTIC -> ecs.spawnProjectile(team, spec,
+            case BALLISTIC -> ecs.spawnProjectile(team, spec, damage, shooter,
                     t.pos.x, muzzleY, t.pos.z,
                     null, tt.pos.x, tt.pos.y, tt.pos.z, aimH);
-            case HOMING -> ecs.spawnProjectile(team, spec,
+            case HOMING -> ecs.spawnProjectile(team, spec, damage, shooter,
                     t.pos.x, muzzleY, t.pos.z,
                     target, tt.pos.x, tt.pos.y + aimH, tt.pos.z, aimH);
         }
         events.emit(GameEvents.Type.UNIT_FIRED, t.pos.x, t.pos.y, t.pos.z);
+    }
+
+    static void creditKill(Entity shooter) {
+        if (shooter == null || !shooter.isEnabled()) return;
+        Veterancy vet = shooter.get(Veterancy.class);
+        if (vet != null) vet.recordKill(shooter.get(HealthState.class));
     }
 
     static boolean alive(Entity e) {

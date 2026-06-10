@@ -1,5 +1,6 @@
 package com.boot.ecs.systems;
 
+import com.boot.core.ControlGroups;
 import com.boot.core.GameEvents;
 import com.boot.ecs.EcsWorld;
 import com.boot.ecs.components.AttackTarget;
@@ -39,7 +40,7 @@ public final class DeathSystem {
     }
 
     public void step(EcsWorld ecs, BuildingCollider buildingCollider,
-                     HudState hudState, GameEvents events) {
+                     HudState hudState, GameEvents events, ControlGroups controlGroups) {
         dead.clear();
         deadSet.clear();
         ecs.dominion().findEntitiesWith(HealthState.class, Transform.class)
@@ -94,5 +95,6 @@ public final class DeathSystem {
         if (hudState.selectedBuilding != null && deadSet.contains(hudState.selectedBuilding)) {
             hudState.clearBuildingSelection();
         }
+        if (controlGroups != null) controlGroups.scrub(deadSet);
     }
 }
