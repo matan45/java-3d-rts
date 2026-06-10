@@ -128,6 +128,7 @@ public final class Hud {
         if (state.hasSelection() || state.hasUnitsSelected()) drawCommandBar(winW, winH);
         drawDebugOverlay(winW, winH, fps, camera, hover);
         if (state.dragActive) drawSelectionDrag();
+        if (state.outcome != com.boot.core.GameSession.Outcome.PLAYING) drawEndScreen(winW, winH);
 
         ImGui.render();
         implGl3.renderDrawData(ImGui.getDrawData());
@@ -464,6 +465,43 @@ public final class Hud {
         ImGui.end();
         ImGui.popStyleVar();
         ImGui.popStyleColor();
+    }
+
+    private void drawEndScreen(float winW, float winH) {
+        ImGui.setNextWindowPos(winW * 0.5f, winH * 0.45f, ImGuiCond.Always, 0.5f, 0.5f);
+        ImGui.setNextWindowSize(380, 200, ImGuiCond.Always);
+        ImGui.pushStyleColor(ImGuiCol.WindowBg, COL_BG_DARK);
+        ImGui.pushStyleColor(ImGuiCol.Border, COL_BORDER);
+        int flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoMove
+                | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoNav;
+        if (ImGui.begin("##endscreen", flags)) {
+            boolean win = state.outcome == com.boot.core.GameSession.Outcome.VICTORY;
+            String title = win ? "VICTORY" : "DEFEAT";
+            int color = win ? COL_POWER_OK : COL_POWER_LOW;
+            ImVec2 ts = ImGui.calcTextSize(title);
+            ImGui.setCursorPosX((380 - ts.x) * 0.5f);
+            ImGui.pushStyleColor(ImGuiCol.Text, color);
+            ImGui.text(title);
+            ImGui.popStyleColor();
+            ImGui.separator();
+            ImGui.text("Difficulty for next match:");
+            com.boot.core.GameSession.Difficulty[] diffs = com.boot.core.GameSession.Difficulty.values();
+            for (int i = 0; i < diffs.length; i++) {
+                if (commandButton(diffs[i].name(), state.pendingDifficulty == diffs[i])) {
+                    state.pendingDifficulty = diffs[i];
+                }
+                if (i < diffs.length - 1) ImGui.sameLine();
+            }
+            ImGui.dummy(0, 8);
+            ImGui.pushStyleColor(ImGuiCol.Button, 0xFF2A5A2A);
+            ImGui.pushStyleColor(ImGuiCol.ButtonHovered, 0xFF3A7A3A);
+            if (ImGui.button("Restart Match", 364, 40)) {
+                state.restartRequested = true;
+            }
+            ImGui.popStyleColor(2);
+        }
+        ImGui.end();
+        ImGui.popStyleColor(2);
     }
 
     private boolean commandButton(String label, boolean active) {

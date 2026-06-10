@@ -31,10 +31,15 @@ public final class BuildingCollider {
         if (actor != null) world.releaseActor(actor);
     }
 
-    public void dispose() {
+    /** Releases every building actor — used when a match restarts. */
+    public void clearAll() {
         for (PxRigidStatic actor : actors.values()) {
             world.releaseActor(actor);
         }
         actors.clear();
+    }
+
+    public void dispose() {
+        clearAll();
     }
 }

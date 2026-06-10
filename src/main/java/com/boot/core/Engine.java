@@ -45,8 +45,8 @@ import com.boot.ui.MinimapPings;
 import com.boot.units.UnitType;
 import com.boot.world.BuildingGhost;
 import com.boot.world.Heightmap;
+import com.boot.world.PlacementValidator;
 import com.boot.world.RtsCamera;
-import com.boot.world.SupplyPileScatter;
 import com.boot.world.VisionGrid;
 import dev.dominion.ecs.api.Entity;
 import org.joml.Vector3f;
@@ -61,7 +61,6 @@ import static org.lwjgl.opengl.GL13.GL_MULTISAMPLE;
 public final class Engine {
 
     private static final float FOOTPRINT_HALF = 3f;
-    private static final float MAX_SLOPE_DELTA = 1.5f;
     private static final float SELECTION_HEIGHT = 12f;
     private static final int DEFAULT_HP = 100;
     private static final float PILE_PICK_HALF = 2f;
@@ -69,7 +68,7 @@ public final class Engine {
     public static final int TICK_RATE = 30;
     public static final float TICK_DT = 1f / TICK_RATE;
     private static final int MAX_TICKS_PER_FRAME = 5;
-    private static final int STARTING_CASH = 2000;
+    private static final float[] GAME_SPEEDS = { 1f, 2f, 4f };
 
     private Window window;
     private Input input;
@@ -98,6 +97,8 @@ public final class Engine {
     private static final float DRAG_THRESHOLD_SQ = 5f * 5f;
 
     private float tickAccumulator = 0f;
+    private int gameSpeedIdx = 0;
+    private GameSession session;
 
     private final SelectionSystem selectionSystem = new SelectionSystem();
     private final HarvestSystem harvestSystem = new HarvestSystem();
@@ -153,7 +154,6 @@ public final class Engine {
         stats = CombatStats.load();
         ecs = new EcsWorld();
         ecs.attachStats(stats);
-        SupplyPileScatter.scatter(heightmap, WORLD_SEED, ecs);
 
         physics = new PhysicsWorld();
         terrainCollider = new TerrainCollider(physics, heightmap);
@@ -162,13 +162,8 @@ public final class Engine {
         ecs.attachPhysics(physics);
 
         navGrid = new NavGrid(heightmap, 2.0f, 0.18f * heightmap.maxHeight());
-        NavObstacleSync.rebuild(ecs, navGrid);
         pathFinder = new PathFinder(navGrid);
         navDebugMesh = new NavDebugMesh(navGrid);
-
-        spawnEnemies();
-        NavObstacleSync.rebuild(ecs, navGrid);
-        navDebugMesh.rebuild(navGrid);
 
         camera = new RtsCamera();
         if (!heightmap.plateaus().isEmpty()) {
@@ -186,27 +181,24 @@ public final class Engine {
         hud.attachEcs(ecs);
         hud.attachWorld(renderer, tracers);
 
-        economy.set(Team.PLAYER, STARTING_CASH);
-        economy.set(Team.ENEMY, STARTING_CASH);
         hud.state().economy = economy;
         hud.attachPings(pings);
 
         visionGrid = new VisionGrid(heightmap.worldSize(), 2.0f);
         hud.attachVisionGrid(visionGrid);
-        if (!heightmap.plateaus().isEmpty()) {
-            Heightmap.Plateau home = heightmap.plateaus().get(0);
-            visionGrid.revealPermanent(home.worldX(), home.worldZ(), home.outerRadius() + 6f);
-        }
+
+        session = new GameSession(ecs, heightmap, buildingCollider,
+                navGrid, pathFinder, visionGrid, economy, stats);
+        session.start(WORLD_SEED);
+        NavObstacleSync.rebuild(ecs, navGrid);
+        navDebugMesh.rebuild(navGrid);
+
         fogTexture = new FogTexture(visionGrid.width(), visionGrid.height());
-        VisionSystem.step(ecs, visionGrid);
+        VisionSystem.step(ecs, visionGrid, Team.PLAYER);
         fogTexture.update(visionGrid);
         minimap.update(visionGrid);
 
-        HudState initialState = hud.state();
-        int[] totalMapCash = { 0 };
-        ecs.dominion().findEntitiesWith(SupplyCash.class)
-                .stream().forEach(r -> totalMapCash[0] += r.comp().cash);
-        initialState.mapCashAvailable = totalMapCash[0];
+        recomputeMapCash(hud.state());
 
         glEnable(GL_DEPTH_TEST);
         glEnable(GL_MULTISAMPLE);
@@ -244,6 +236,10 @@ public final class Engine {
                     System.out.println("[stats] combat.properties reloaded");
                 }
             }
+            if (input.isKeyJustPressed(GLFW_KEY_F6)) {
+                gameSpeedIdx = (gameSpeedIdx + 1) % GAME_SPEEDS.length;
+                System.out.println("[speed] " + GAME_SPEEDS[gameSpeedIdx] + "x");
+            }
             if (input.isKeyJustPressed(GLFW_KEY_F4) && hover != null) {
                 if (debugPathStart == null) {
                     debugPathStart = new Vector3f(hover);
@@ -260,21 +256,24 @@ public final class Engine {
 
             HudState state = hud.state();
 
+            if (state.restartRequested) {
+                state.restartRequested = false;
+                restartMatch(state);
+            }
+
             BuildingGhost ghost = null;
             boolean ghostValid = false;
             if (state.pendingPlacementType != null) {
                 ghostValid = isPlacementValid(hover, state);
                 if (input.isMousePressed(GLFW_MOUSE_BUTTON_RIGHT)) {
                     state.pendingPlacementType = null;
-                } else if (input.isMousePressed(GLFW_MOUSE_BUTTON_LEFT) && ghostValid
-                        && economy.tryDebit(Team.PLAYER, BuildingEconomy.cost(state.pendingPlacementType))) {
-                    Entity entity = ecs.spawnBuilding(
-                            state.pendingPlacementType,
-                            hover.x, hover.y, hover.z, FOOTPRINT_HALF, Team.PLAYER);
-                    buildingCollider.addBuilding(entity, hover.x, hover.y, hover.z, FOOTPRINT_HALF);
-                    navGrid.blockBuilding(hover.x, hover.z, FOOTPRINT_HALF);
-                    navDebugMesh.rebuild(navGrid);
-                    state.pendingPlacementType = null;
+                } else if (input.isMousePressed(GLFW_MOUSE_BUTTON_LEFT) && ghostValid) {
+                    Entity entity = session.placeBuilding(state.pendingPlacementType,
+                            Team.PLAYER, hover.x, hover.z, FOOTPRINT_HALF, true);
+                    if (entity != null) {
+                        navDebugMesh.rebuild(navGrid);
+                        state.pendingPlacementType = null;
+                    }
                 } else if (hover != null) {
                     ghost = new BuildingGhost(
                             state.pendingPlacementType,
@@ -290,16 +289,21 @@ public final class Engine {
                 handleUnitProduction(state);
             }
 
-            tickAccumulator += dt;
-            int ticksRun = 0;
-            while (tickAccumulator >= TICK_DT && ticksRun < MAX_TICKS_PER_FRAME) {
-                tick(state);
-                tickAccumulator -= TICK_DT;
-                ticksRun++;
+            if (session.outcome() == GameSession.Outcome.PLAYING) {
+                tickAccumulator += dt * GAME_SPEEDS[gameSpeedIdx];
+                int ticksRun = 0;
+                while (tickAccumulator >= TICK_DT && ticksRun < MAX_TICKS_PER_FRAME) {
+                    tick(state);
+                    tickAccumulator -= TICK_DT;
+                    ticksRun++;
+                }
+                if (ticksRun == MAX_TICKS_PER_FRAME && tickAccumulator >= TICK_DT) {
+                    tickAccumulator = 0f; // spiral-of-death guard: drop unpayable sim debt
+                }
+            } else {
+                tickAccumulator = 0f; // match over: freeze the sim, keep rendering
             }
-            if (ticksRun == MAX_TICKS_PER_FRAME && tickAccumulator >= TICK_DT) {
-                tickAccumulator = 0f; // spiral-of-death guard: drop unpayable sim debt
-            }
+            session.syncHud(state);
             float alpha = Math.min(1f, tickAccumulator / TICK_DT);
 
             renderer.render(window, camera, terrainMesh, ecs,
@@ -321,8 +325,10 @@ public final class Engine {
 
         state.cashPerSecond = IncomeSystem.totalRate(ecs, Team.PLAYER);
         economy.tickIncome(Team.PLAYER, state.cashPerSecond);
-        economy.tickIncome(Team.ENEMY, IncomeSystem.totalRate(ecs, Team.ENEMY));
+        economy.tickIncome(Team.ENEMY,
+                IncomeSystem.totalRate(ecs, Team.ENEMY) + session.aiIncomeBonus());
 
+        session.aiStep();
         targetAcquireSystem.step(ecs, visionGrid, stats);
         combatSystem.step(ecs, navGrid, pathFinder, tracers, events, stats);
         PathFollowSystem.step(ecs, TICK_DT);
@@ -335,7 +341,7 @@ public final class Engine {
         WreckSystem.step(ecs);
         PhysxSyncSystem.step(ecs, physics);
         physics.step(TICK_DT);
-        VisionSystem.step(ecs, visionGrid);
+        VisionSystem.step(ecs, visionGrid, Team.PLAYER);
         fogTexture.update(visionGrid);
         minimap.update(visionGrid);
         tracers.tick();
@@ -348,11 +354,14 @@ public final class Engine {
         RenderInterpSystem.capture(ecs);
         ecs.flushDestroys();
 
-        boolean navDirty = harvestSystem.consumeNavDirty() | deathSystem.consumeNavDirty();
+        boolean navDirty = harvestSystem.consumeNavDirty()
+                | deathSystem.consumeNavDirty()
+                | session.consumeNavDirty();
         if (navDirty) {
             NavObstacleSync.rebuild(ecs, navGrid);
             navDebugMesh.rebuild(navGrid);
         }
+        session.updateOutcome();
     }
 
     private void handleSelectionInput(HudState state, Vector3f hover) {
@@ -545,20 +554,34 @@ public final class Engine {
         syncUnitSelection(state);
     }
 
-    private void spawnEnemies() {
-        java.util.List<Heightmap.Plateau> all = heightmap.plateaus();
-        if (all.size() < 2) return;
-        for (int i = 1; i < all.size(); i++) {
-            Heightmap.Plateau p = all.get(i);
-            float bx = p.worldX();
-            float bz = p.worldZ();
-            float by = heightmap.heightAt(bx, bz);
-            Entity b = ecs.spawnBuilding("Barracks", bx, by, bz, FOOTPRINT_HALF, Team.ENEMY);
-            buildingCollider.addBuilding(b, bx, by, bz, FOOTPRINT_HALF);
-            navGrid.blockBuilding(bx, bz, FOOTPRINT_HALF);
+    private void recomputeMapCash(HudState state) {
+        int[] total = { 0 };
+        ecs.dominion().findEntitiesWith(SupplyCash.class)
+                .stream().forEach(r -> total[0] += r.comp().cash);
+        state.mapCashAvailable = total[0];
+    }
 
-            UnitSpawnSystem.spawnNear(ecs, UnitType.RANGER, bx + 7f, bz + 2f, navGrid, pathFinder, Team.ENEMY);
-            UnitSpawnSystem.spawnNear(ecs, UnitType.RANGER, bx - 2f, bz + 7f, navGrid, pathFinder, Team.ENEMY);
+    private void restartMatch(HudState state) {
+        session.setDifficulty(state.pendingDifficulty);
+        session.reset();
+        NavObstacleSync.rebuild(ecs, navGrid);
+        navDebugMesh.rebuild(navGrid);
+        controlGroups.clearAll();
+        tracers.clear();
+        pings.clear();
+        events.clear();
+        state.selectedUnits.clear();
+        state.clearBuildingSelection();
+        state.pendingPlacementType = null;
+        state.pendingUnitProduction = null;
+        state.dragActive = false;
+        state.gameTimeSeconds = 0;
+        recomputeMapCash(state);
+        lmbDragging = false;
+        tickAccumulator = 0f;
+        if (!heightmap.plateaus().isEmpty()) {
+            Heightmap.Plateau home = heightmap.plateaus().get(0);
+            camera.target().set(home.worldX(), home.targetHeight(), home.worldZ());
         }
     }
 
@@ -607,25 +630,7 @@ public final class Engine {
     private boolean isPlacementValid(Vector3f hover, HudState state) {
         if (hover == null) return false;
         if (!economy.canAfford(Team.PLAYER, BuildingEconomy.cost(state.pendingPlacementType))) return false;
-        float cx = hover.x, cz = hover.z, h = FOOTPRINT_HALF;
-        float a = heightmap.heightAt(cx - h, cz - h);
-        float b = heightmap.heightAt(cx + h, cz - h);
-        float c = heightmap.heightAt(cx - h, cz + h);
-        float d = heightmap.heightAt(cx + h, cz + h);
-        float min = Math.min(Math.min(a, b), Math.min(c, d));
-        float max = Math.max(Math.max(a, b), Math.max(c, d));
-        if (max - min > MAX_SLOPE_DELTA) return false;
-        boolean[] overlap = { false };
-        ecs.dominion().findEntitiesWith(Transform.class, BuildingType.class)
-                .stream().forEach(r -> {
-                    if (overlap[0]) return;
-                    Vector3f p = r.comp1().pos;
-                    float bh = r.comp2().halfSize();
-                    if (Math.abs(p.x - cx) < (bh + h) && Math.abs(p.z - cz) < (bh + h)) {
-                        overlap[0] = true;
-                    }
-                });
-        return !overlap[0];
+        return PlacementValidator.isValid(heightmap, ecs, hover.x, hover.z, FOOTPRINT_HALF);
     }
 
     private void dispose() {

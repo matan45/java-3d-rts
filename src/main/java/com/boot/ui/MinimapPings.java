@@ -42,4 +42,8 @@ public final class MinimapPings {
     public List<Ping> pings() {
         return pings;
     }
+
+    public void clear() {
+        pings.clear();
+    }
 }

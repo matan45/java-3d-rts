@@ -36,4 +36,8 @@ public final class ControlGroups {
     public void scrub(Set<Entity> dead) {
         for (List<Entity> g : groups) g.removeIf(dead::contains);
     }
+
+    public void clearAll() {
+        for (List<Entity> g : groups) g.clear();
+    }
 }

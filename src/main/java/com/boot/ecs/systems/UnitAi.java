@@ -34,13 +34,14 @@ final class UnitAi {
         return !pf.path.isEmpty();
     }
 
-    static Entity findDropoff(EcsWorld ecs, Transform t) {
+    static Entity findDropoff(EcsWorld ecs, Transform t, com.boot.ecs.components.Team team) {
         Entity[] best = { null };
         float[] bestD2 = { Float.MAX_VALUE };
         ecs.dominion().findEntitiesWith(Transform.class, BuildingType.class)
                 .stream().forEach(r -> {
                     String name = r.comp2().name();
                     if (!"Supply Center".equals(name) && !"Command Center".equals(name)) return;
+                    if (com.boot.ecs.components.TeamOwner.teamOf(r.entity()) != team) return;
                     float dx = r.comp1().pos.x - t.pos.x;
                     float dz = r.comp1().pos.z - t.pos.z;
                     float d2 = dx * dx + dz * dz;
@@ -81,9 +82,10 @@ final class UnitAi {
     }
 
     static void retarget(EcsWorld ecs, Transform t, PathFollower pf, Harvester h,
+                         com.boot.ecs.components.Team team,
                          NavGrid grid, PathFinder pathFinder, List<Vector3f> scratch) {
         if (h.carriedCash > 0) {
-            h.dropoff = findDropoff(ecs, t);
+            h.dropoff = findDropoff(ecs, t, team);
             if (entityAlive(h.dropoff)) {
                 Transform dt = h.dropoff.get(Transform.class);
                 if (pathfindTo(t, pf, grid, pathFinder, dt.pos.x, dt.pos.z, scratch)) {

@@ -1,5 +1,6 @@
 package com.boot.ui;
 
+import com.boot.core.GameSession;
 import com.boot.economy.BuildingEconomy;
 import com.boot.economy.TeamEconomy;
 import com.boot.ecs.components.Team;
@@ -36,6 +37,10 @@ public final class HudState {
 
     public boolean dragActive;
     public float dragX0, dragY0, dragX1, dragY1;
+
+    public GameSession.Outcome outcome = GameSession.Outcome.PLAYING;
+    public GameSession.Difficulty pendingDifficulty = GameSession.Difficulty.NORMAL;
+    public boolean restartRequested;
 
     public int mapCashAvailable = 0;
 

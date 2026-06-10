@@ -174,6 +174,17 @@ public final class EcsWorld {
         if (e != null) pendingDestroy.add(e);
     }
 
+    /** Deletes every entity (all carry Transform) — used when a match restarts. */
+    public void clearAll() {
+        pendingDestroy.clear();
+        List<Entity> all = new ArrayList<>();
+        dominion.findEntitiesWith(Transform.class).stream().forEach(r -> all.add(r.entity()));
+        for (Entity e : all) {
+            releasePhysicsIfPresent(e);
+            dominion.deleteEntity(e);
+        }
+    }
+
     public void flushDestroys() {
         if (pendingDestroy.isEmpty()) return;
         for (Entity e : pendingDestroy) {

@@ -35,4 +35,8 @@ public final class TracerList {
     public List<Tracer> tracers() {
         return tracers;
     }
+
+    public void clear() {
+        tracers.clear();
+    }
 }

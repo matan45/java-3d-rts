@@ -26,6 +26,11 @@ public final class VisionGrid {
     public float worldExtent() { return worldExtent; }
     public byte[] data() { return cells; }
 
+    /** Back to fully unexplored — used when a match restarts. */
+    public void reset() {
+        java.util.Arrays.fill(cells, UNEXPLORED);
+    }
+
     public void demoteVisibleToExplored() {
         for (int i = 0; i < cells.length; i++) {
             if (cells[i] == VISIBLE) cells[i] = EXPLORED;

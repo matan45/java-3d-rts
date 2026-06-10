@@ -7,6 +7,8 @@ import com.boot.ecs.components.Harvester;
 import com.boot.ecs.components.MovementState;
 import com.boot.ecs.components.PathFollower;
 import com.boot.ecs.components.SupplyCash;
+import com.boot.ecs.components.Team;
+import com.boot.ecs.components.TeamOwner;
 import com.boot.ecs.components.Transform;
 import com.boot.ecs.components.UnitKind;
 import com.boot.ui.HudState;
@@ -34,13 +36,14 @@ public final class HarvestSystem {
                     PathFollower pf = r.comp2();
                     Harvester h = r.comp3();
                     UnitKind k = r.comp4();
-                    if (pf.path.isEmpty()) handlePathEnd(ecs, t, pf, h, grid, pathFinder);
-                    if (pf.state == MovementState.HARVESTING) runHarvesting(ecs, t, pf, h, k, dt, state, grid, pathFinder);
+                    Team team = TeamOwner.teamOf(r.entity());
+                    if (pf.path.isEmpty()) handlePathEnd(ecs, t, pf, h, team, grid, pathFinder);
+                    if (pf.state == MovementState.HARVESTING) runHarvesting(ecs, t, pf, h, k, team, dt, state, grid, pathFinder);
                 });
     }
 
     private void handlePathEnd(EcsWorld ecs, Transform t, PathFollower pf, Harvester h,
-                               NavGrid grid, PathFinder pathFinder) {
+                               Team team, NavGrid grid, PathFinder pathFinder) {
         switch (pf.state) {
             case MOVING -> pf.state = MovementState.IDLE;
             case MOVING_TO_PILE -> {
@@ -48,7 +51,7 @@ public final class HarvestSystem {
                     pf.state = MovementState.HARVESTING;
                     h.harvestTimer = 0f;
                 } else {
-                    UnitAi.retarget(ecs, t, pf, h, grid, pathFinder, scratch);
+                    UnitAi.retarget(ecs, t, pf, h, team, grid, pathFinder, scratch);
                 }
             }
             case MOVING_TO_BASE -> pf.state = MovementState.DEPOSITING;
@@ -57,7 +60,7 @@ public final class HarvestSystem {
     }
 
     private void runHarvesting(EcsWorld ecs, Transform t, PathFollower pf, Harvester h, UnitKind k,
-                               float dt, HudState state, NavGrid grid, PathFinder pathFinder) {
+                               Team team, float dt, HudState state, NavGrid grid, PathFinder pathFinder) {
         if (!k.type().isWorker()) return;
         h.harvestTimer += dt;
         if (h.harvestTimer < k.type().harvestPeriod) return;
@@ -79,7 +82,7 @@ public final class HarvestSystem {
         boolean full = h.carriedCash >= k.type().carryCap;
         boolean pileGone = !UnitAi.pileAlive(h.targetPile);
         if (full || pileGone) {
-            h.dropoff = UnitAi.findDropoff(ecs, t);
+            h.dropoff = UnitAi.findDropoff(ecs, t, team);
             if (UnitAi.entityAlive(h.dropoff)) {
                 Entity drop = h.dropoff;
                 Transform dt2 = drop.get(Transform.class);
