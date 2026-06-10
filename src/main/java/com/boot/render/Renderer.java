@@ -18,7 +18,6 @@ import com.boot.ecs.components.Transform;
 import com.boot.ecs.components.UnitKind;
 import com.boot.ecs.systems.SelectionSystem;
 import com.boot.physics.PhysicsWorld;
-import com.boot.ui.HudState;
 import com.boot.world.BuildingGhost;
 import com.boot.world.RtsCamera;
 import com.boot.world.VisionGrid;
@@ -30,11 +29,7 @@ import org.lwjgl.BufferUtils;
 
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 import static org.lwjgl.opengl.GL11.*;
 
@@ -42,22 +37,23 @@ public final class Renderer {
 
     private final Shader terrainShader;
     private final Shader buildingShader;
-    private final Map<String, Mesh> buildingMeshes = new HashMap<>();
+    private final Shader modelShader;
+    private final ProceduralTexture atlas;
+    private final ModelRegistry models;
     private final Mesh cubeMesh;
 
     private final Matrix4f model = new Matrix4f();
     private final Vector3f lightDir = new Vector3f(-0.45f, -0.85f, -0.30f).normalize().negate();
     private final Vector3f ambient = new Vector3f(0.30f, 0.32f, 0.38f);
 
-    private static final float[] BUILDING_TINT       = { 0.78f, 0.74f, 0.65f, 1.00f };
-    private static final float[] BUILDING_TINT_ENEMY = { 0.62f, 0.40f, 0.38f, 1.00f };
-    private static final float[] SUPPLY_TINT         = { 0.20f, 0.85f, 0.30f, 1.00f };
-    private static final float[] GHOST_VALID         = { 0.30f, 1.00f, 0.40f, 0.45f };
-    private static final float[] GHOST_INVALID       = { 1.00f, 0.30f, 0.30f, 0.45f };
+    private static final Vector3f TEAM_COLOR_PLAYER  = new Vector3f(0.25f, 0.55f, 1.00f);
+    private static final Vector3f TEAM_COLOR_ENEMY   = new Vector3f(1.00f, 0.28f, 0.22f);
+    private static final Vector3f TEAM_COLOR_NEUTRAL = new Vector3f(0.60f, 0.60f, 0.60f);
+
+    private static final float[] GHOST_VALID         = { 0.40f, 1.20f, 0.50f, 0.50f };
+    private static final float[] GHOST_INVALID       = { 1.40f, 0.35f, 0.35f, 0.50f };
     private static final float[] TEAM_RING_PLAYER    = { 0.25f, 0.55f, 1.00f, 1.00f };
     private static final float[] TEAM_RING_ENEMY     = { 1.00f, 0.30f, 0.30f, 1.00f };
-
-    private static final float PILE_HALF = 2f;
 
     private final Vector3f rayOrigin = new Vector3f();
     private final Vector3f rayDir = new Vector3f();
@@ -66,13 +62,16 @@ public final class Renderer {
     public Renderer() {
         terrainShader = new Shader("/shaders/terrain.vert", "/shaders/terrain.frag");
         buildingShader = new Shader("/shaders/building.vert", "/shaders/building.frag");
-
-        Mesh placeholder = AssimpLoader.loadResource("/models/placeholder_building.obj");
-        for (String name : HudState.STRUCTURES) {
-            buildingMeshes.put(name, placeholder);
-        }
-
+        modelShader = new Shader("/shaders/model.vert", "/shaders/model.frag");
+        atlas = new ProceduralTexture();
+        models = new ModelRegistry();
         cubeMesh = buildUnitCube();
+    }
+
+    private static Vector3f teamColor(Team team) {
+        if (team == Team.PLAYER) return TEAM_COLOR_PLAYER;
+        if (team == Team.ENEMY) return TEAM_COLOR_ENEMY;
+        return TEAM_COLOR_NEUTRAL;
     }
 
     private static Mesh buildUnitCube() {
@@ -145,38 +144,37 @@ public final class Renderer {
         terrain.render();
         terrainShader.unbind();
 
-        buildingShader.bind();
-        buildingShader.setMat4("uProj", camera.projection());
-        buildingShader.setMat4("uView", camera.view());
-        buildingShader.setVec3("uLightDir", lightDir);
-        buildingShader.setVec3("uAmbient", ambient);
+        atlas.bind(1);
+        modelShader.bind();
+        modelShader.setMat4("uProj", camera.projection());
+        modelShader.setMat4("uView", camera.view());
+        modelShader.setVec3("uLightDir", lightDir);
+        modelShader.setVec3("uAmbient", ambient);
+        modelShader.setInt("uTex", 1);
+        modelShader.setVec4("uTint", 1f, 1f, 1f, 1f);
 
         ecs.dominion().findEntitiesWith(Transform.class, BuildingType.class)
                 .stream().forEach(r -> {
-                    Mesh mesh = buildingMeshes.get(r.comp2().name());
+                    TexturedMesh mesh = models.building(r.comp2().name());
                     if (mesh == null) return;
                     Vector3f p = r.comp1().pos;
                     Team team = TeamOwner.teamOf(r.entity());
                     if (team == Team.ENEMY
                             && visionGrid.stateAtWorld(p.x, p.z) == VisionGrid.UNEXPLORED) return;
-                    float[] tint = team == Team.ENEMY ? BUILDING_TINT_ENEMY : BUILDING_TINT;
-                    buildingShader.setVec4("uTint", tint[0], tint[1], tint[2], tint[3]);
+                    modelShader.setVec3("uTeamColor", teamColor(team));
                     model.identity().translate(p.x, p.y, p.z);
-                    buildingShader.setMat4("uModel", model);
+                    modelShader.setMat4("uModel", model);
                     mesh.render();
                 });
 
-        buildingShader.setVec4("uTint",
-                SUPPLY_TINT[0], SUPPLY_TINT[1], SUPPLY_TINT[2], SUPPLY_TINT[3]);
+        modelShader.setVec3("uTeamColor", TEAM_COLOR_NEUTRAL);
         ecs.dominion().findEntitiesWith(Transform.class, SupplyCash.class)
                 .stream().forEach(r -> {
                     Vector3f p = r.comp1().pos;
                     if (visionGrid.stateAtWorld(p.x, p.z) == VisionGrid.UNEXPLORED) return;
-                    model.identity()
-                            .translate(p.x, p.y + PILE_HALF, p.z)
-                            .scale(PILE_HALF);
-                    buildingShader.setMat4("uModel", model);
-                    cubeMesh.render();
+                    model.identity().translate(p.x, p.y, p.z);
+                    modelShader.setMat4("uModel", model);
+                    models.pile().render();
                 });
 
         ecs.dominion().findEntitiesWith(Transform.class, UnitKind.class)
@@ -187,15 +185,21 @@ public final class Renderer {
                     Vector3f p = lerpedPos(r.entity(), t, alpha);
                     if (team == Team.ENEMY
                             && visionGrid.stateAtWorld(p.x, p.z) != VisionGrid.VISIBLE) return;
-                    buildingShader.setVec4("uTint", k.type().r, k.type().g, k.type().b, 1f);
-                    float halfH = k.type().height * 0.5f;
+                    modelShader.setVec3("uTeamColor", teamColor(team));
                     model.identity()
-                            .translate(p.x, p.y + halfH, p.z)
-                            .rotateY(lerpedHeading(r.entity(), t, alpha))
-                            .scale(k.type().radius, halfH, k.type().radius);
-                    buildingShader.setMat4("uModel", model);
-                    cubeMesh.render();
+                            .translate(p.x, p.y, p.z)
+                            .rotateY(lerpedHeading(r.entity(), t, alpha));
+                    modelShader.setMat4("uModel", model);
+                    models.unit(k.type()).render();
                 });
+        modelShader.unbind();
+
+        buildingShader.bind();
+        buildingShader.setMat4("uProj", camera.projection());
+        buildingShader.setMat4("uView", camera.view());
+        buildingShader.setVec3("uLightDir", lightDir);
+        buildingShader.setVec3("uAmbient", ambient);
+
         ecs.dominion().findEntitiesWith(Transform.class, UnitKind.class)
                 .stream().forEach(r -> {
                     Transform t = r.comp1();
@@ -278,12 +282,14 @@ public final class Renderer {
         }
 
         if (ghost != null) {
-            Mesh mesh = buildingMeshes.get(ghost.name());
+            TexturedMesh mesh = models.building(ghost.name());
             if (mesh != null) {
+                modelShader.bind();
                 float[] tint = ghostValid ? GHOST_VALID : GHOST_INVALID;
-                buildingShader.setVec4("uTint", tint[0], tint[1], tint[2], tint[3]);
+                modelShader.setVec4("uTint", tint[0], tint[1], tint[2], tint[3]);
+                modelShader.setVec3("uTeamColor", TEAM_COLOR_PLAYER);
                 model.identity().translate(ghost.cx(), ghost.cy(), ghost.cz());
-                buildingShader.setMat4("uModel", model);
+                modelShader.setMat4("uModel", model);
 
                 glEnable(GL_BLEND);
                 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -291,6 +297,8 @@ public final class Renderer {
                 mesh.render();
                 glDepthMask(true);
                 glDisable(GL_BLEND);
+                modelShader.setVec4("uTint", 1f, 1f, 1f, 1f);
+                buildingShader.bind();
             }
         }
 
@@ -430,9 +438,10 @@ public final class Renderer {
     }
 
     public void dispose() {
-        Set<Mesh> unique = new HashSet<>(buildingMeshes.values());
-        for (Mesh m : unique) m.dispose();
+        models.dispose();
+        atlas.dispose();
         cubeMesh.dispose();
+        modelShader.dispose();
         buildingShader.dispose();
         terrainShader.dispose();
     }
