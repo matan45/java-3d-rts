@@ -29,6 +29,7 @@ public final class CombatStats {
     private static final String CLASSPATH = "/stats/combat.properties";
 
     private final Map<UnitType, Integer> hp = new EnumMap<>(UnitType.class);
+    private final Map<UnitType, Integer> buildTicks = new EnumMap<>(UnitType.class);
     private final Map<UnitType, ArmorClass> armor = new EnumMap<>(UnitType.class);
     private final Map<UnitType, WeaponSpec> weapons = new EnumMap<>(UnitType.class);
     /** Keyed by normalized building name (UPPER_SNAKE of the display name). */
@@ -58,6 +59,8 @@ public final class CombatStats {
         }
         hp.clear();
         hp.putAll(fresh.hp);
+        buildTicks.clear();
+        buildTicks.putAll(fresh.buildTicks);
         armor.clear();
         armor.putAll(fresh.armor);
         weapons.clear();
@@ -72,6 +75,7 @@ public final class CombatStats {
     }
 
     public int hp(UnitType type) { return hp.getOrDefault(type, 100); }
+    public int buildTicks(UnitType type) { return buildTicks.getOrDefault(type, 150); }
     public ArmorClass armor(UnitType type) { return armor.getOrDefault(type, ArmorClass.INFANTRY); }
     public WeaponSpec weapon(UnitType type) { return weapons.get(type); }
     public WeaponSpec buildingWeapon(String buildingName) {
@@ -120,6 +124,8 @@ public final class CombatStats {
         for (UnitType type : UnitType.values()) {
             Integer unitHp = parseInt(props, "unit." + type.name() + ".hp", errors);
             if (unitHp != null) hp.put(type, unitHp);
+            Integer ticks = parseInt(props, "unit." + type.name() + ".buildTicks", errors);
+            if (ticks != null) buildTicks.put(type, ticks);
             String armorKey = "unit." + type.name() + ".armor";
             String armorVal = props.getProperty(armorKey);
             if (armorVal == null) {

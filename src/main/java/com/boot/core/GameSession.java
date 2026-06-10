@@ -6,6 +6,7 @@ import com.boot.ai.skirmish.SkirmishAi;
 import com.boot.combat.CombatStats;
 import com.boot.economy.BuildingEconomy;
 import com.boot.economy.TeamEconomy;
+import com.boot.economy.UpgradeState;
 import com.boot.ecs.EcsWorld;
 import com.boot.ecs.components.Team;
 import com.boot.ecs.systems.GameOutcomeSystem;
@@ -57,16 +58,19 @@ public final class GameSession {
     private final VisionGrid playerVision;
     private final VisionGrid aiVision;
     private final TeamEconomy economy;
+    private final UpgradeState upgrades;
 
     private Outcome outcome = Outcome.PLAYING;
     private Difficulty difficulty = Difficulty.NORMAL;
     private SkirmishAi ai;
     private boolean navDirty;
     private long seed;
+    private boolean playerLowPower;
+    private boolean enemyLowPower;
 
     public GameSession(EcsWorld ecs, Heightmap heightmap, BuildingCollider buildingCollider,
                        NavGrid navGrid, PathFinder pathFinder, VisionGrid playerVision,
-                       TeamEconomy economy, CombatStats stats) {
+                       TeamEconomy economy, CombatStats stats, UpgradeState upgrades) {
         this.ecs = ecs;
         this.heightmap = heightmap;
         this.buildingCollider = buildingCollider;
@@ -74,6 +78,7 @@ public final class GameSession {
         this.pathFinder = pathFinder;
         this.playerVision = playerVision;
         this.economy = economy;
+        this.upgrades = upgrades;
         this.aiVision = new VisionGrid(heightmap.worldSize(), 2.0f);
     }
 
@@ -83,9 +88,23 @@ public final class GameSession {
     public int aiIncomeBonus() { return difficulty.incomeBonus; }
     public VisionGrid aiVision() { return aiVision; }
 
+    public void setPowerState(boolean playerLow, boolean enemyLow) {
+        this.playerLowPower = playerLow;
+        this.enemyLowPower = enemyLow;
+    }
+
+    public boolean lowPower(Team team) {
+        if (team == Team.PLAYER) return playerLowPower;
+        if (team == Team.ENEMY) return enemyLowPower;
+        return false;
+    }
+
     public void start(long seed) {
         this.seed = seed;
         outcome = Outcome.PLAYING;
+        playerLowPower = false;
+        enemyLowPower = false;
+        if (upgrades != null) upgrades.clear();
         economy.set(Team.PLAYER, STARTING_CASH);
         economy.set(Team.ENEMY, STARTING_CASH);
         SupplyPileScatter.scatter(heightmap, seed, ecs);

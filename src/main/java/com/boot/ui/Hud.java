@@ -9,6 +9,7 @@ import com.boot.ecs.components.Harvester;
 import com.boot.ecs.components.HealthState;
 import com.boot.ecs.components.MovementState;
 import com.boot.ecs.components.PathFollower;
+import com.boot.ecs.components.ProductionQueue;
 import com.boot.ecs.components.RenderTransform;
 import com.boot.ecs.components.Selectable;
 import com.boot.ecs.components.SupplyCash;
@@ -249,7 +250,10 @@ public final class Hud {
         for (int i = 0; i < items.length; i++) {
             String name = items[i];
             int cost = costForTab(tab, name);
-            boolean affordable = cost == 0 || state.cash() >= cost;
+            boolean owned = tab == HudState.Tab.UPGRADES
+                    && state.upgrades != null
+                    && state.upgrades.has(Team.PLAYER, name);
+            boolean affordable = !owned && (cost == 0 || state.cash() >= cost);
 
             int btnCol = affordable ? 0xFF2A323D : 0xFF1A1F25;
             int btnHoverCol = affordable ? 0xFF3A4555 : 0xFF22272E;
@@ -262,12 +266,8 @@ public final class Hud {
             if (clicked && affordable) {
                 switch (tab) {
                     case STRUCTURES -> state.pendingPlacementType = name;
-                    case UNITS -> {
-                        if (state.economy.tryDebit(Team.PLAYER, cost)) {
-                            state.pendingUnitProduction = name;
-                        }
-                    }
-                    case UPGRADES -> state.economy.tryDebit(Team.PLAYER, cost);
+                    case UNITS -> enqueueUnit(name, cost);
+                    case UPGRADES -> purchaseUpgrade(name, cost);
                 }
             }
 
@@ -280,12 +280,12 @@ public final class Hud {
             int textCol = affordable ? 0xFFE8ECF1 : 0xFF6A727B;
             dl.addText(tx, ty, textCol, name);
 
-            if (cost > 0) {
-                String costText = "$" + cost;
+            if (owned || cost > 0) {
+                String costText = owned ? "OWNED" : "$" + cost;
                 ImVec2 cs = ImGui.calcTextSize(costText);
                 float cxText = min.x + (max.x - min.x - cs.x) * 0.5f;
                 float cyText = max.y - cs.y - 4f;
-                int costCol = affordable ? COL_CASH : COL_POWER_LOW;
+                int costCol = owned ? COL_POWER_OK : affordable ? COL_CASH : COL_POWER_LOW;
                 dl.addText(cxText, cyText, costCol, costText);
             }
 
@@ -303,6 +303,25 @@ public final class Hud {
             }
 
             if ((i + 1) % cols != 0) ImGui.sameLine(0f, pad);
+        }
+    }
+
+    private void enqueueUnit(String name, int cost) {
+        Entity b = state.selectedBuilding;
+        if (b == null || !b.isEnabled()) return;
+        ProductionQueue q = b.get(ProductionQueue.class);
+        if (q == null || q.queue.size() >= ProductionQueue.MAX_QUEUE) return;
+        if (state.economy.tryDebit(Team.PLAYER, cost)) {
+            q.queue.add(name);
+        }
+    }
+
+    private void purchaseUpgrade(String name, int cost) {
+        if (state.upgrades == null || state.upgrades.has(Team.PLAYER, name)) return;
+        if (!state.economy.tryDebit(Team.PLAYER, cost)) return;
+        state.upgrades.grant(Team.PLAYER, name);
+        if (com.boot.economy.UpgradeState.COMPOSITE_ARMOR.equals(name) && ecs != null && state.stats != null) {
+            com.boot.economy.UpgradeState.applyCompositeArmor(ecs, state.stats, Team.PLAYER);
         }
     }
 
@@ -451,6 +470,25 @@ public final class Hud {
                 ImGui.dummy(8, 0);
                 ImGui.sameLine();
                 drawVeterancyChevrons(state.selectionVeterancy);
+
+                if (state.selectedBuilding != null && state.selectedBuilding.isEnabled()) {
+                    ProductionQueue q = state.selectedBuilding.get(ProductionQueue.class);
+                    if (q != null && !q.queue.isEmpty()) {
+                        String head = q.queue.peek();
+                        com.boot.units.UnitType type = com.boot.units.UnitType.byName(head);
+                        int total = state.stats != null && type != null ? state.stats.buildTicks(type) : 1;
+                        int pct = Math.min(99, q.progressTicks * 100 / Math.max(1, total));
+                        ImGui.pushStyleColor(ImGuiCol.Text, COL_ACCENT);
+                        ImGui.text(String.format("Building: %s %d%%   (queue %d)%s",
+                                head, pct, q.queue.size(),
+                                q.hasRally ? "   rally set" : ""));
+                        ImGui.popStyleColor();
+                    } else if (q != null) {
+                        ImGui.pushStyleColor(ImGuiCol.Text, COL_TEXT_DIM);
+                        ImGui.text("Production idle — UNITS tab queues here; RMB sets rally");
+                        ImGui.popStyleColor();
+                    }
+                }
 
                 String[] cmds = { "Sell", "Repair", "Rally Point", "Power" };
                 for (int i = 0; i < cmds.length; i++) {

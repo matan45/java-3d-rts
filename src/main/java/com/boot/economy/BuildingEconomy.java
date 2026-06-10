@@ -13,6 +13,8 @@ public final class BuildingEconomy {
     private static final Map<String, Integer> UPGRADE_COST = new HashMap<>();
     private static final Map<String, String[]> UNITS_BY_BUILDING = new HashMap<>();
     private static final Map<String, String[]> UPGRADES_BY_BUILDING = new HashMap<>();
+    private static final Map<String, Integer> POWER_PROVIDED = new HashMap<>();
+    private static final Map<String, Integer> POWER_USED = new HashMap<>();
 
     static {
         COST.put("Command Center",   2000);
@@ -28,6 +30,18 @@ public final class BuildingEconomy {
 
         INCOME_PER_SEC.put("Supply Center", 5);
         INCOME_PER_SEC.put("Black Market",  8);
+
+        POWER_PROVIDED.put("Power Plant",    10);
+        POWER_PROVIDED.put("Command Center",  5);
+
+        POWER_USED.put("Barracks",        1);
+        POWER_USED.put("Supply Center",   1);
+        POWER_USED.put("War Factory",     3);
+        POWER_USED.put("Airfield",        2);
+        POWER_USED.put("Strategy Center", 2);
+        POWER_USED.put("Detention Camp",  1);
+        POWER_USED.put("Patriot Battery", 3);
+        POWER_USED.put("Black Market",    2);
 
         UNITS_BY_BUILDING.put("Command Center", new String[] { "Dozer" });
         UNITS_BY_BUILDING.put("Barracks",       new String[] { "Ranger", "Missile Defender" });
@@ -87,6 +101,18 @@ public final class BuildingEconomy {
     public static int upgradeCost(String name) {
         if (name == null) return 0;
         Integer v = UPGRADE_COST.get(name);
+        return v == null ? 0 : v;
+    }
+
+    public static int powerProvided(String name) {
+        if (name == null) return 0;
+        Integer v = POWER_PROVIDED.get(name);
+        return v == null ? 0 : v;
+    }
+
+    public static int powerUsed(String name) {
+        if (name == null) return 0;
+        Integer v = POWER_USED.get(name);
         return v == null ? 0 : v;
     }
 

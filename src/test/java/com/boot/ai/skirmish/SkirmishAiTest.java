@@ -21,6 +21,7 @@ import com.boot.ecs.systems.HarvestSystem;
 import com.boot.ecs.systems.IncomeSystem;
 import com.boot.ecs.systems.NavObstacleSync;
 import com.boot.ecs.systems.PathFollowSystem;
+import com.boot.ecs.systems.ProductionSystem;
 import com.boot.ecs.systems.ProjectileSystem;
 import com.boot.ecs.systems.RenderInterpSystem;
 import com.boot.ecs.systems.TargetAcquireSystem;
@@ -55,7 +56,7 @@ class SkirmishAiTest {
         VisionGrid playerVision = new VisionGrid(heightmap.worldSize(), 2.0f);
         TeamEconomy economy = new TeamEconomy(30);
         GameSession session = new GameSession(ecs, heightmap, null,
-                grid, pathFinder, playerVision, economy, stats);
+                grid, pathFinder, playerVision, economy, stats, null);
 
         HudState hud = new HudState();
         hud.economy = economy;
@@ -65,6 +66,7 @@ class SkirmishAiTest {
         CombatSystem combat = new CombatSystem();
         DeathSystem death = new DeathSystem();
         ProjectileSystem projectiles = new ProjectileSystem();
+        ProductionSystem production = new ProductionSystem();
         HarvestSystem harvest = new HarvestSystem();
         DepositSystem deposit = new DepositSystem();
 
@@ -78,8 +80,9 @@ class SkirmishAiTest {
             economy.tickIncome(Team.ENEMY,
                     IncomeSystem.totalRate(ecs, Team.ENEMY) + session.aiIncomeBonus());
             session.aiStep();
+            production.step(ecs, stats, grid, pathFinder, t -> false, (i & 1) == 1);
             acquire.step(ecs, playerVision, stats);
-            combat.step(ecs, grid, pathFinder, tracers, events, stats);
+            combat.step(ecs, grid, pathFinder, tracers, events, stats, null, t -> false);
             PathFollowSystem.step(ecs, TICK_DT);
             projectiles.step(ecs, heightmap, acquire.hash(), events, stats);
             harvest.step(ecs, TICK_DT, hud, grid, pathFinder);

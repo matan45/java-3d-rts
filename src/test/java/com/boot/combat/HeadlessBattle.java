@@ -59,7 +59,7 @@ final class HeadlessBattle {
     void tick() {
         RenderInterpSystem.snapshot(ecs);
         acquire.step(ecs, null, stats);
-        combat.step(ecs, grid, pathFinder, tracers, events, stats);
+        combat.step(ecs, grid, pathFinder, tracers, events, stats, null, t -> false);
         PathFollowSystem.step(ecs, TICK_DT);
         projectiles.step(ecs, heightmap, acquire.hash(), events, stats);
         CollisionSystem.step(ecs);

@@ -7,6 +7,7 @@ import com.boot.combat.DamageApplier;
 import com.boot.combat.TracerList;
 import com.boot.combat.WeaponSpec;
 import com.boot.core.GameEvents;
+import com.boot.economy.UpgradeState;
 import com.boot.ecs.EcsWorld;
 import com.boot.ecs.components.AttackTarget;
 import com.boot.ecs.components.BuildingType;
@@ -25,6 +26,7 @@ import org.joml.Vector3f;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * Fire control on the fixed tick: in range — stop, face the target, fire on
@@ -41,7 +43,8 @@ public final class CombatSystem {
     private final List<Vector3f> scratch = new ArrayList<>();
 
     public void step(EcsWorld ecs, NavGrid grid, PathFinder pathFinder,
-                     TracerList tracers, GameEvents events, CombatStats stats) {
+                     TracerList tracers, GameEvents events, CombatStats stats,
+                     UpgradeState upgrades, Predicate<Team> lowPower) {
         ecs.dominion().findEntitiesWith(Transform.class, Weapon.class, UnitOrder.class,
                         AttackTarget.class, PathFollower.class)
                 .stream().forEach(r -> {
@@ -57,6 +60,11 @@ public final class CombatSystem {
                         order.kind = UnitOrder.Kind.IDLE;
                     }
                     if (spec == null) return;
+                    // unpowered base defenses go dark
+                    if (!r.entity().has(UnitKind.class) && lowPower != null
+                            && lowPower.test(TeamOwner.teamOf(r.entity()))) {
+                        return;
+                    }
 
                     Entity target = at.target;
                     if (!alive(target)) {
@@ -78,7 +86,7 @@ public final class CombatSystem {
                         t.heading = (float) Math.atan2(dx, dz);
                         if (w.cooldown <= 0) {
                             w.cooldown = spec.cooldownTicks();
-                            fire(ecs, r.entity(), t, spec, target, tt, tracers, events, stats);
+                            fire(ecs, r.entity(), t, spec, target, tt, tracers, events, stats, upgrades);
                         }
                     } else if (order.stance == UnitOrder.Stance.AGGRESSIVE
                             && at.repathCooldown-- <= 0) {
@@ -120,7 +128,8 @@ public final class CombatSystem {
 
     private static void fire(EcsWorld ecs, Entity shooter, Transform t,
                              WeaponSpec spec, Entity target, Transform tt,
-                             TracerList tracers, GameEvents events, CombatStats stats) {
+                             TracerList tracers, GameEvents events, CombatStats stats,
+                             UpgradeState upgrades) {
         Team team = TeamOwner.teamOf(shooter);
         UnitKind shooterKind = shooter.get(UnitKind.class);
         float muzzleY = t.pos.y + (shooterKind != null
@@ -128,7 +137,11 @@ public final class CombatSystem {
                 : 6f); // armed buildings fire from their roofline
         float aimH = targetAimHeight(target);
         Veterancy vet = shooter.get(Veterancy.class);
-        int damage = Math.round(spec.damage() * (vet != null ? vet.damageMultiplier() : 1f));
+        float mult = vet != null ? vet.damageMultiplier() : 1f;
+        if (upgrades != null && shooterKind != null) {
+            mult *= upgrades.damageMultiplier(team, shooterKind.type());
+        }
+        int damage = Math.round(spec.damage() * mult);
         switch (spec.kind()) {
             case HITSCAN -> {
                 boolean killed = DamageApplier.apply(target, damage, spec.damageType(), stats, events);

@@ -5,6 +5,7 @@ import com.boot.ecs.EcsWorld;
 import com.boot.combat.ProjectileKind;
 import com.boot.ecs.components.BuildingType;
 import com.boot.ecs.components.MovementState;
+import com.boot.ecs.components.Particle;
 import com.boot.ecs.components.PathFollower;
 import com.boot.ecs.components.Projectile;
 import com.boot.ecs.components.RenderTransform;
@@ -241,6 +242,16 @@ public final class Renderer {
                         buildingShader.setVec4("uTint", 0.25f, 0.25f, 0.28f, 1f);
                         model.identity().translate(pos.x, pos.y, pos.z).scale(0.25f);
                     }
+                    buildingShader.setMat4("uModel", model);
+                    cubeMesh.render();
+                });
+
+        ecs.dominion().findEntitiesWith(Transform.class, Particle.class)
+                .stream().forEach(r -> {
+                    Transform t = r.comp1();
+                    Particle p = r.comp2();
+                    buildingShader.setVec4("uTint", p.r, p.g, p.b, 1f);
+                    model.identity().translate(t.pos.x, t.pos.y, t.pos.z).scale(p.size);
                     buildingShader.setMat4("uModel", model);
                     cubeMesh.render();
                 });

@@ -10,8 +10,10 @@ import com.boot.ecs.components.Team;
 import com.boot.ecs.components.TeamOwner;
 import com.boot.ecs.components.Transform;
 import com.boot.ecs.components.UnitKind;
+import com.boot.audio.AudioEngine;
 import com.boot.combat.CombatStats;
 import com.boot.combat.TracerList;
+import com.boot.ecs.components.ProductionQueue;
 import com.boot.ecs.systems.CollisionSystem;
 import com.boot.ecs.systems.CombatSystem;
 import com.boot.ecs.systems.DeathSystem;
@@ -19,8 +21,11 @@ import com.boot.ecs.systems.DepositSystem;
 import com.boot.ecs.systems.HarvestSystem;
 import com.boot.ecs.systems.IncomeSystem;
 import com.boot.ecs.systems.NavObstacleSync;
+import com.boot.ecs.systems.ParticleSystem;
 import com.boot.ecs.systems.PathFollowSystem;
 import com.boot.ecs.systems.PhysxSyncSystem;
+import com.boot.ecs.systems.PowerSystem;
+import com.boot.ecs.systems.ProductionSystem;
 import com.boot.ecs.systems.ProjectileSystem;
 import com.boot.ecs.systems.RenderInterpSystem;
 import com.boot.ecs.systems.SelectionSystem;
@@ -31,6 +36,7 @@ import com.boot.ecs.systems.VisionSystem;
 import com.boot.ecs.systems.WreckSystem;
 import com.boot.economy.BuildingEconomy;
 import com.boot.economy.TeamEconomy;
+import com.boot.economy.UpgradeState;
 import com.boot.physics.BuildingCollider;
 import com.boot.physics.PhysicsWorld;
 import com.boot.physics.TerrainCollider;
@@ -107,7 +113,12 @@ public final class Engine {
     private final CombatSystem combatSystem = new CombatSystem();
     private final DeathSystem deathSystem = new DeathSystem();
     private final ProjectileSystem projectileSystem = new ProjectileSystem();
+    private final ProductionSystem productionSystem = new ProductionSystem();
+    private final ParticleSystem particleSystem = new ParticleSystem();
+    private final UpgradeState upgrades = new UpgradeState();
+    private final AudioEngine audio = new AudioEngine();
     private CombatStats stats;
+    private int tickIndex;
     private final TeamEconomy economy = new TeamEconomy(TICK_RATE);
     private final GameEvents events = new GameEvents();
     private final TracerList tracers = new TracerList();
@@ -154,6 +165,8 @@ public final class Engine {
         stats = CombatStats.load();
         ecs = new EcsWorld();
         ecs.attachStats(stats);
+        ecs.attachUpgrades(upgrades);
+        audio.init();
 
         physics = new PhysicsWorld();
         terrainCollider = new TerrainCollider(physics, heightmap);
@@ -182,13 +195,15 @@ public final class Engine {
         hud.attachWorld(renderer, tracers);
 
         hud.state().economy = economy;
+        hud.state().upgrades = upgrades;
+        hud.state().stats = stats;
         hud.attachPings(pings);
 
         visionGrid = new VisionGrid(heightmap.worldSize(), 2.0f);
         hud.attachVisionGrid(visionGrid);
 
         session = new GameSession(ecs, heightmap, buildingCollider,
-                navGrid, pathFinder, visionGrid, economy, stats);
+                navGrid, pathFinder, visionGrid, economy, stats, upgrades);
         session.start(WORLD_SEED);
         NavObstacleSync.rebuild(ecs, navGrid);
         navDebugMesh.rebuild(navGrid);
@@ -285,9 +300,7 @@ public final class Engine {
 
             handleControlGroups(state);
 
-            if (state.pendingUnitProduction != null) {
-                handleUnitProduction(state);
-            }
+            audio.setListener(camera.target());
 
             if (session.outcome() == GameSession.Outcome.PLAYING) {
                 tickAccumulator += dt * GAME_SPEEDS[gameSpeedIdx];
@@ -328,9 +341,18 @@ public final class Engine {
         economy.tickIncome(Team.ENEMY,
                 IncomeSystem.totalRate(ecs, Team.ENEMY) + session.aiIncomeBonus());
 
+        int[] playerPower = PowerSystem.compute(ecs, Team.PLAYER);
+        int[] enemyPower = PowerSystem.compute(ecs, Team.ENEMY);
+        state.powerProduced = playerPower[0];
+        state.powerConsumed = playerPower[1];
+        session.setPowerState(playerPower[1] > playerPower[0], enemyPower[1] > enemyPower[0]);
+
         session.aiStep();
+        productionSystem.step(ecs, stats, navGrid, pathFinder,
+                session::lowPower, (tickIndex & 1) == 1);
         targetAcquireSystem.step(ecs, visionGrid, stats);
-        combatSystem.step(ecs, navGrid, pathFinder, tracers, events, stats);
+        combatSystem.step(ecs, navGrid, pathFinder, tracers, events, stats,
+                upgrades, session::lowPower);
         PathFollowSystem.step(ecs, TICK_DT);
         projectileSystem.step(ecs, heightmap, targetAcquireSystem.hash(), events, stats);
         harvestSystem.step(ecs, TICK_DT, state, navGrid, pathFinder);
@@ -339,6 +361,7 @@ public final class Engine {
         TerrainStickSystem.step(ecs, heightmap);
         deathSystem.step(ecs, buildingCollider, state, events, controlGroups);
         WreckSystem.step(ecs);
+        particleSystem.step(ecs);
         PhysxSyncSystem.step(ecs, physics);
         physics.step(TICK_DT);
         VisionSystem.step(ecs, visionGrid, Team.PLAYER);
@@ -349,7 +372,10 @@ public final class Engine {
             if (e.type() == GameEvents.Type.UNIT_DAMAGED) pings.add(e.x(), e.z());
         }
         pings.tick();
+        particleSystem.spawnFromEvents(ecs, events, tickIndex);
+        audio.consume(events);
         events.clear();
+        tickIndex++;
 
         RenderInterpSystem.capture(ecs);
         ecs.flushDestroys();
@@ -399,6 +425,21 @@ public final class Engine {
             }
             lmbDragging = false;
             state.dragActive = false;
+        }
+
+        // RMB with only a production building selected sets its rally point
+        if (!lmbDragging
+                && input.isMousePressed(GLFW_MOUSE_BUTTON_RIGHT)
+                && !selectionSystem.anySelected(ecs)
+                && state.selectedBuilding != null
+                && state.selectedBuilding.isEnabled()
+                && TeamOwner.isPlayer(state.selectedBuilding)
+                && hover != null) {
+            ProductionQueue q = state.selectedBuilding.get(ProductionQueue.class);
+            if (q != null) {
+                q.rally.set(hover);
+                q.hasRally = true;
+            }
         }
 
         if (!lmbDragging
@@ -573,7 +614,6 @@ public final class Engine {
         state.selectedUnits.clear();
         state.clearBuildingSelection();
         state.pendingPlacementType = null;
-        state.pendingUnitProduction = null;
         state.dragActive = false;
         state.gameTimeSeconds = 0;
         recomputeMapCash(state);
@@ -608,25 +648,6 @@ public final class Engine {
         state.selectedUnits.addAll(selectionSystem.selectedUnits(ecs));
     }
 
-    private void handleUnitProduction(HudState state) {
-        String name = state.pendingUnitProduction;
-        state.pendingUnitProduction = null;
-        UnitType type = UnitType.byName(name);
-        if (type == null) {
-            economy.credit(Team.PLAYER, BuildingEconomy.unitCost(name));
-            return;
-        }
-        Entity src = state.selectedBuilding;
-        if (src == null) {
-            economy.credit(Team.PLAYER, BuildingEconomy.unitCost(name));
-            return;
-        }
-        Transform st = src.get(Transform.class);
-        BuildingType bt = src.get(BuildingType.class);
-        float offset = (bt != null ? bt.halfSize() : FOOTPRINT_HALF) + 2.0f;
-        UnitSpawnSystem.spawnNear(ecs, type, st.pos.x + offset, st.pos.z, navGrid, pathFinder, Team.PLAYER);
-    }
-
     private boolean isPlacementValid(Vector3f hover, HudState state) {
         if (hover == null) return false;
         if (!economy.canAfford(Team.PLAYER, BuildingEconomy.cost(state.pendingPlacementType))) return false;
@@ -634,6 +655,7 @@ public final class Engine {
     }
 
     private void dispose() {
+        audio.dispose();
         if (hud != null) hud.dispose();
         if (navDebugMesh != null) navDebugMesh.dispose();
         if (renderer != null) renderer.dispose();

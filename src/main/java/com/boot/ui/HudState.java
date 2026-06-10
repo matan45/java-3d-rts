@@ -1,8 +1,10 @@
 package com.boot.ui;
 
+import com.boot.combat.CombatStats;
 import com.boot.core.GameSession;
 import com.boot.economy.BuildingEconomy;
 import com.boot.economy.TeamEconomy;
+import com.boot.economy.UpgradeState;
 import com.boot.ecs.components.Team;
 import dev.dominion.ecs.api.Entity;
 
@@ -15,6 +17,8 @@ public final class HudState {
 
     /** Authoritative cash lives in TeamEconomy; the HUD only reads/debits through it. */
     public TeamEconomy economy;
+    public UpgradeState upgrades;
+    public CombatStats stats;
     public int cashPerSecond = 0;
 
     public int powerProduced = 5;
@@ -33,7 +37,6 @@ public final class HudState {
     public Tab activeTab = Tab.STRUCTURES;
 
     public String pendingPlacementType;
-    public String pendingUnitProduction;
 
     public boolean dragActive;
     public float dragX0, dragY0, dragX1, dragY1;

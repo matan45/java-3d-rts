@@ -11,6 +11,7 @@ import com.boot.ecs.components.Harvester;
 import com.boot.ecs.components.HealthState;
 import com.boot.ecs.components.MovementState;
 import com.boot.ecs.components.PathFollower;
+import com.boot.ecs.components.ProductionQueue;
 import com.boot.ecs.components.SupplyCash;
 import com.boot.ecs.components.Team;
 import com.boot.ecs.components.TeamOwner;
@@ -18,7 +19,6 @@ import com.boot.ecs.components.Transform;
 import com.boot.ecs.components.UnitKind;
 import com.boot.ecs.components.UnitOrder;
 import com.boot.ecs.components.Weapon;
-import com.boot.ecs.systems.UnitSpawnSystem;
 import com.boot.units.UnitType;
 import com.boot.world.Heightmap;
 import com.boot.world.PlacementValidator;
@@ -59,7 +59,6 @@ public final class SkirmishAi {
     private final float baseX, baseZ;
     private final float playerStartX, playerStartZ;
 
-    private final List<Entity> army = new ArrayList<>();
     private final List<Vector3f> scratch = new ArrayList<>();
     private int evalCounter;
     private int trainCycle;
@@ -86,16 +85,11 @@ public final class SkirmishAi {
         if (++evalCounter < EVAL_PERIOD_TICKS) return;
         evalCounter = 0;
 
-        army.removeIf(e -> !alive(e));
         GameSession.Difficulty diff = session.difficulty();
         buildNext(session);
         manageDozers();
         trainArmy(diff);
         manageWave(diff);
-    }
-
-    public int armySize() {
-        return army.size();
     }
 
     private void buildNext(GameSession session) {
@@ -133,53 +127,87 @@ public final class SkirmishAi {
             }
         }
 
-        if (dozers < DOZER_TARGET && hasDropoff()
-                && economy.tryDebit(Team.ENEMY, BuildingEconomy.unitCost("Dozer"))) {
-            Entity spawned = UnitSpawnSystem.spawnNear(ecs, UnitType.DOZER,
-                    baseX + 6f, baseZ + 6f, navGrid, pathFinder, Team.ENEMY);
-            if (spawned == null) economy.credit(Team.ENEMY, BuildingEconomy.unitCost("Dozer"));
+        if (dozers + queuedOf("Dozer") < DOZER_TARGET && hasDropoff()) {
+            Entity cc = findOwnBuilding("Command Center");
+            ProductionQueue q = cc != null ? cc.get(ProductionQueue.class) : null;
+            if (q != null && q.queue.size() < 2
+                    && economy.tryDebit(Team.ENEMY, BuildingEconomy.unitCost("Dozer"))) {
+                q.queue.add("Dozer");
+            }
         }
 
         for (Entity dozer : idleDozers) sendToNearestPile(dozer);
     }
 
+    /** Trains through the same ProductionQueue + build time the player uses. */
     private void trainArmy(GameSession.Difficulty diff) {
-        if (army.size() >= diff.waveSize) return;
+        if (countArmy() + countQueued() >= diff.waveSize) return;
         UnitType pick = TRAIN_CYCLE[trainCycle % TRAIN_CYCLE.length];
         if (pick == UnitType.CRUSADER && countOwnBuildings("War Factory") == 0) pick = UnitType.RANGER;
-        if ((pick == UnitType.RANGER || pick == UnitType.MISSILE_DEFENDER)
-                && countOwnBuildings("Barracks") == 0) return;
-
-        int cost = BuildingEconomy.unitCost(pick.label);
-        if (!economy.tryDebit(Team.ENEMY, cost)) return;
         Entity source = findOwnBuilding(pick == UnitType.CRUSADER ? "War Factory" : "Barracks");
-        float sx = baseX, sz = baseZ;
-        if (source != null) {
-            Transform st = source.get(Transform.class);
-            sx = st.pos.x + 6f;
-            sz = st.pos.z + 6f;
-        }
-        Entity unit = UnitSpawnSystem.spawnNear(ecs, pick, sx, sz, navGrid, pathFinder, Team.ENEMY);
-        if (unit == null) {
-            economy.credit(Team.ENEMY, cost);
-            return;
-        }
-        army.add(unit);
+        if (source == null) return;
+        ProductionQueue q = source.get(ProductionQueue.class);
+        if (q == null || q.queue.size() >= 3) return;
+        if (!economy.tryDebit(Team.ENEMY, BuildingEconomy.unitCost(pick.label))) return;
+        q.queue.add(pick.label);
         trainCycle++;
     }
 
     private void manageWave(GameSession.Difficulty diff) {
-        if (!attacking && army.size() >= diff.waveSize && waveCooldownTicks <= 0) {
+        int army = countArmy();
+        if (!attacking && army >= diff.waveSize && waveCooldownTicks <= 0) {
             Vector3f target = pickAttackTarget();
-            for (Entity e : army) orderAttackMove(e, target.x, target.z);
+            forEachArmyUnit(e -> orderAttackMove(e, target.x, target.z));
             attacking = true;
             return;
         }
-        if (attacking && army.size() * 3 <= diff.waveSize) {
-            for (Entity e : army) orderMove(e, baseX, baseZ);
+        if (attacking && army * 3 <= diff.waveSize) {
+            forEachArmyUnit(e -> orderMove(e, baseX, baseZ));
             attacking = false;
             waveCooldownTicks = diff.waveCooldownTicks;
         }
+    }
+
+    private int countArmy() {
+        int[] count = { 0 };
+        ecs.dominion().findEntitiesWith(UnitKind.class, HealthState.class, Weapon.class)
+                .stream().forEach(r -> {
+                    if (r.comp2().hp <= 0) return;
+                    if (TeamOwner.teamOf(r.entity()) != Team.ENEMY) return;
+                    count[0]++;
+                });
+        return count[0];
+    }
+
+    private int countQueued() {
+        int[] count = { 0 };
+        ecs.dominion().findEntitiesWith(BuildingType.class, ProductionQueue.class)
+                .stream().forEach(r -> {
+                    if (TeamOwner.teamOf(r.entity()) != Team.ENEMY) return;
+                    count[0] += r.comp2().queue.size();
+                });
+        return count[0];
+    }
+
+    private int queuedOf(String unitLabel) {
+        int[] count = { 0 };
+        ecs.dominion().findEntitiesWith(BuildingType.class, ProductionQueue.class)
+                .stream().forEach(r -> {
+                    if (TeamOwner.teamOf(r.entity()) != Team.ENEMY) return;
+                    for (String s : r.comp2().queue) if (s.equals(unitLabel)) count[0]++;
+                });
+        return count[0];
+    }
+
+    private void forEachArmyUnit(java.util.function.Consumer<Entity> action) {
+        List<Entity> units = new ArrayList<>();
+        ecs.dominion().findEntitiesWith(UnitKind.class, HealthState.class, Weapon.class)
+                .stream().forEach(r -> {
+                    if (r.comp2().hp <= 0) return;
+                    if (TeamOwner.teamOf(r.entity()) != Team.ENEMY) return;
+                    units.add(r.entity());
+                });
+        units.forEach(action);
     }
 
     /** Nearest player building this AI has actually seen; falls back to the player's start. */

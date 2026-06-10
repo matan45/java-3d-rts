@@ -1,16 +1,20 @@
 package com.boot.ecs;
 
+import com.boot.combat.ArmorClass;
 import com.boot.combat.CombatStats;
 import com.boot.combat.ProjectileKind;
 import com.boot.combat.WeaponSpec;
+import com.boot.economy.UpgradeState;
 import com.boot.ecs.components.AttackTarget;
 import com.boot.ecs.components.BuildingTag;
 import com.boot.ecs.components.BuildingType;
 import com.boot.ecs.components.Harvester;
 import com.boot.ecs.components.HealthState;
 import com.boot.ecs.components.IncomeSource;
+import com.boot.ecs.components.Particle;
 import com.boot.ecs.components.PathFollower;
 import com.boot.ecs.components.PhysicsBody;
+import com.boot.ecs.components.ProductionQueue;
 import com.boot.ecs.components.Renderable;
 import com.boot.ecs.components.RenderTransform;
 import com.boot.ecs.components.Selectable;
@@ -55,6 +59,7 @@ public final class EcsWorld {
 
     private PhysicsWorld physics;
     private CombatStats stats;
+    private UpgradeState upgrades;
 
     public Dominion dominion() {
         return dominion;
@@ -66,6 +71,10 @@ public final class EcsWorld {
 
     public void attachStats(CombatStats stats) {
         this.stats = stats;
+    }
+
+    public void attachUpgrades(UpgradeState upgrades) {
+        this.upgrades = upgrades;
     }
 
     public Entity spawnPile(float cx, float cy, float cz, int cash) {
@@ -100,6 +109,9 @@ public final class EcsWorld {
             comps.add(order);
             comps.add(new PathFollower());
         }
+        if (BuildingEconomy.unitsFor(name).length > 0) {
+            comps.add(new ProductionQueue());
+        }
         return dominion.createEntity(comps.toArray());
     }
 
@@ -108,6 +120,11 @@ public final class EcsWorld {
                 ? physics.createKinematicSphere(x, y + type.radius, z, type.radius)
                 : null;
         int hp = stats != null ? stats.hp(type) : FALLBACK_HP;
+        if (upgrades != null && stats != null
+                && stats.armor(type) == ArmorClass.VEHICLE
+                && upgrades.has(team, UpgradeState.COMPOSITE_ARMOR)) {
+            hp = Math.round(hp * UpgradeState.COMPOSITE_ARMOR_HP_MULT);
+        }
         List<Object> comps = new ArrayList<>(13);
         comps.add(new Transform(x, y, z));
         comps.add(new UnitKind(type));
@@ -164,6 +181,19 @@ public final class EcsWorld {
 
     public Entity spawnWreck(float x, float y, float z, float radius, int ttlTicks) {
         return dominion.createEntity(new Transform(x, y, z), new Wreck(ttlTicks, radius));
+    }
+
+    public Entity spawnParticle(float x, float y, float z,
+                                float vx, float vy, float vz,
+                                int ttl, float size, float r, float g, float b) {
+        Particle p = new Particle();
+        p.vel.set(vx, vy, vz);
+        p.ttl = ttl;
+        p.size = size;
+        p.r = r;
+        p.g = g;
+        p.b = b;
+        return dominion.createEntity(new Transform(x, y, z), p);
     }
 
     private int buildingHp() {
